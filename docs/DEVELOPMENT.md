@@ -10,6 +10,7 @@ This document covers building TailRemote from source, signing/notarizing macOS r
 Requires Xcode Command Line Tools (Swift 5.10+) on Apple Silicon (macOS 13.0+):
 
 ```sh
+./tailrtc/scripts/build_mbedtls_min.sh   # CMake + Ninja needed (e.g. pip install --user cmake ninja)
 ./macos/install.sh
 open ~/Applications/TailRemote.app
 ```
@@ -43,6 +44,8 @@ Production macOS, Windows, and Linux builds use the in-tree C `tailrtc/` engine.
 ./scripts/webrtc/build-macos.sh
 TAILREMOTE_WEBRTC_LOCAL_PATH=/path/to/WebRTC.xcframework swift test --package-path macos
 ```
+
+Note: the Swift package tests (`swift test --package-path macos`) use XCTest, which requires a full Xcode install — Xcode Command Line Tools alone cannot compile the test target. `swift build --product TailRemote` works with CLT only.
 
 ---
 
