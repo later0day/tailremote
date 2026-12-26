@@ -3,6 +3,14 @@
 All notable changes to TailRemote are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## v2.5.2 (2026-12-27)
+
+Community fork maintenance release (AGPL-3.0). Fork builds are unsigned; see the release notes before installing.
+
+### Fixes
+- **Release reliability under hosted-runner capacity pressure**: The macOS build now queues on both the macos-26 and macos-15 hosted pools (first pool to supply a runner wins), so a queue timeout on the newest label no longer cancels the release.
+- **Flaky stalled-download test**: The file-descriptor release assertion now polls up to 30 seconds with an early exit (healthy teardown still completes in milliseconds), fixing intermittent macOS CI failures.
+
 ## v2.5.1 (2026-12-27)
 
 Community fork maintenance release (AGPL-3.0): security upgrade and release-supply-chain hardening. Fork builds are unsigned; see the release notes before installing.
