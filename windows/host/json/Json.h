@@ -167,4 +167,9 @@ private:
     std::unique_ptr<detail::JsonNode> doc_;
 };
 
+// Escapes JSON text for safe embedding inside a <script> element:
+// '<', '>', '&' and the U+2028/U+2029 line separators become \uXXXX escapes
+// so the payload can never terminate the script context early.
+std::string escapeInlineJson(std::string_view json);
+
 } // namespace tv

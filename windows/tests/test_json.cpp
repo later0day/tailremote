@@ -408,6 +408,32 @@ static void testInvalidUtf8Rejection() {
     CHECK(static_cast<bool>(JsonDoc::parse(good)));
 }
 
+static void testEscapeInlineJson() {
+    // The inline status payload is spliced into HTML before the first <script>.
+    // A hostile value (e.g. a device name) must never be able to terminate the
+    // script context or smuggle markup: '<', '>', '&', U+2028, U+2029 get \uXXXX.
+    CHECK(escapeInlineJson("") == "");
+    CHECK(escapeInlineJson("plain") == "plain");
+    CHECK(escapeInlineJson("<") == "\\u003c");
+    CHECK(escapeInlineJson(">") == "\\u003e");
+    CHECK(escapeInlineJson("&") == "\\u0026");
+    CHECK(escapeInlineJson("</script>") == "\\u003c/script\\u003e");
+    // U+2028 LINE SEPARATOR, U+2029 PARAGRAPH SEPARATOR (UTF-8: E2 80 A8 / E2 80 A9)
+    const std::string seps = std::string("a") + std::string("\xE2\x80\xA8") + "b" + std::string("\xE2\x80\xA9") + "c";
+    CHECK(escapeInlineJson(seps) == "a\\u2028b\\u2029c");
+    // Truncated 3-byte sequence at end of input must pass through untouched (no OOB read).
+    CHECK(escapeInlineJson(std::string("\xE2\x80")) == std::string("\xE2\x80"));
+    CHECK(escapeInlineJson(std::string("\xE2")) == std::string("\xE2"));
+    // A payload that dumps valid JSON still round-trips through the parser after escaping.
+    const std::string attacked = "{\"name\":\"</script><script>alert(1)</script>\"}";
+    const std::string safe = escapeInlineJson(attacked);
+    CHECK(safe.find("</script>") == std::string::npos);
+    CHECK(safe.find("<") == std::string::npos);
+    auto parsed = JsonDoc::parse(safe);
+    CHECK(static_cast<bool>(parsed));
+    CHECK(parsed["name"].str() == "</script><script>alert(1)</script>");
+}
+
 int main() {
     testTailscaleStatusRoundTrip();
     testLatestJsonUnicodeAndEscapes();
@@ -418,6 +444,7 @@ int main() {
     testNestingDepthGuard();
     testDuplicateKeys();
     testMutCopyRawAndMutations();
+    testEscapeInlineJson();
     std::printf("PASS: %d checks passed.\n", g_checks);
     return 0;
 }

@@ -745,4 +745,25 @@ std::string MutJsonDoc::dump(bool pretty) const {
     return detail::dumpJson(*doc_, pretty);
 }
 
+std::string escapeInlineJson(std::string_view json) {
+    std::string out;
+    out.reserve(json.size() + 16);
+    for (size_t i = 0; i < json.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(json[i]);
+        if (c == '<') out.append("\\u003c");
+        else if (c == '>') out.append("\\u003e");
+        else if (c == '&') out.append("\\u0026");
+        else if (c == 0xE2 && i + 2 < json.size() &&
+                 static_cast<unsigned char>(json[i + 1]) == 0x80 &&
+                 (static_cast<unsigned char>(json[i + 2]) == 0xA8 ||
+                  static_cast<unsigned char>(json[i + 2]) == 0xA9)) {
+            out.append(static_cast<unsigned char>(json[i + 2]) == 0xA8 ? "\\u2028" : "\\u2029");
+            i += 2;
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    return out;
+}
+
 } // namespace tv
