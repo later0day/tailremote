@@ -9,6 +9,7 @@ const TINY_JOB_MAX_BYTES = 10 * 1024 * 1024;
 const TINY_JOB_MAX_FILES = 5;
 const QUEUE_PROMOTE_MS = 500;
 const DONE_AUTO_DISMISS_MS = 4000;
+const UPLOAD_STALL_TIMEOUT_MS = 10000;
 
 export function formatBytes(bytes) {
   const n = Number(bytes) || 0;
@@ -110,7 +111,7 @@ function sendUploadXhr({ file, isDir = false, name = '', relPath, destination, d
   });
 }
 
-export async function uploadPastedFiles(files, { signal, timeoutMs = 10000, keepAlive } = {}) {
+export async function uploadPastedFiles(files, { signal, timeoutMs = UPLOAD_STALL_TIMEOUT_MS, keepAlive } = {}) {
   const transferId = makeTransferId();
   const uploadedPaths = [];
   for (const file of files) {
@@ -496,6 +497,7 @@ export function createTransferQueue(showTransferToast, commitDroppedFiles) {
         destination: job.destination,
         destPath: job.destPath,
         transferId: job.transferId,
+        timeoutMs: UPLOAD_STALL_TIMEOUT_MS,
         onRegister: (xhr) => {
           xhrRef = xhr;
           job.xhrs.add(xhr);
