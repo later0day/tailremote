@@ -5,7 +5,7 @@ import re
 import time
 
 from .cdp import CDPClient
-from .web_harness import Diagnostics, open_cdp_target
+from .web_harness import Diagnostics, open_cdp_target, pin_english_locale
 
 
 _NO_WEBRTC_TITLE = "This browser cannot show the remote desktop. Try another browser."
@@ -19,6 +19,7 @@ def _run_missing_webrtc_case(ws_url: str, url: str, offer_requests: list, stub_j
     cdp.on_event(diag.handle_event)
     try:
         cdp.call("Page.enable", session_id=session)
+        pin_english_locale(cdp, session)
         cdp.call("Runtime.enable", session_id=session)
         cdp.call("Network.enable", session_id=session)
         cdp.call("Page.addScriptToEvaluateOnNewDocument", {

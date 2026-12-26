@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from .web_harness import open_cdp_target
+from .web_harness import open_cdp_target, pin_english_locale
 
 
 def run_display_panel_scroll_check(
@@ -209,6 +209,7 @@ def run_touch_cursor_pulse_check(
     try:
         cdp.call("Target.activateTarget", {"targetId": target_id})
         cdp.call("Page.enable", session_id=touch_sid)
+        pin_english_locale(cdp, touch_sid)
         cdp.call("Runtime.enable", session_id=touch_sid)
         cdp.call(
             "Emulation.setDeviceMetricsOverride",
@@ -412,6 +413,7 @@ def run_direct_touch_pan_and_drag_check(
     try:
         cdp.call("Target.activateTarget", {"targetId": target_id})
         cdp.call("Page.enable", session_id=sid)
+        pin_english_locale(cdp, sid)
         cdp.call("Runtime.enable", session_id=sid)
         cdp.call(
             "Emulation.setDeviceMetricsOverride",

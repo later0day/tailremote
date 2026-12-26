@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from .cdp import CDPClient
-from .web_harness import Diagnostics, SmokeHTTPHandler
+from .web_harness import Diagnostics, SmokeHTTPHandler, pin_english_locale
 
 
 class AuthSmokeHTTPHandler(SmokeHTTPHandler):
@@ -46,6 +46,8 @@ def run_auth_checks(ws_url, url, handler):
     target = cdp.call('Target.createTarget', {'url': 'about:blank'})['targetId']
     session = cdp.call('Target.attachToTarget', {'targetId': target, 'flatten': True})['sessionId']
     cdp.call('Page.enable', session_id=session)
+    # Pin the UI language to English (assertions below check English strings).
+    pin_english_locale(cdp, session)
     diag = Diagnostics()
     cdp.on_event(diag.handle_event)
     cdp.call('Runtime.enable', session_id=session)

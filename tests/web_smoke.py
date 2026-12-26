@@ -31,7 +31,7 @@ if __package__:
     from .e2e.smoke.web_desktop_checks import run_desktop_and_orientation_checks
     from .e2e.smoke.web_session_checks import run_data_saver_offer_check, run_missing_webrtc_check, run_unavailable_storage_check
     from .e2e.smoke.web_trackpad_checks import run_trackpad_bottom_check
-    from .e2e.smoke.web_harness import MOCK_STATUS, Diagnostics, find_chrome, launch_chrome, run_presentation_watchdog_check, run_swap_ctrl_cmd_check
+    from .e2e.smoke.web_harness import MOCK_STATUS, Diagnostics, find_chrome, launch_chrome, pin_english_locale, run_presentation_watchdog_check, run_swap_ctrl_cmd_check
 else:
     from e2e.smoke.web_auth_checks import AuthSmokeHTTPHandler, run_auth_checks
     from e2e.smoke.cdp import CDPClient
@@ -40,7 +40,7 @@ else:
     from e2e.smoke.web_desktop_checks import run_desktop_and_orientation_checks
     from e2e.smoke.web_session_checks import run_data_saver_offer_check, run_missing_webrtc_check, run_unavailable_storage_check
     from e2e.smoke.web_trackpad_checks import run_trackpad_bottom_check
-    from e2e.smoke.web_harness import MOCK_STATUS, Diagnostics, find_chrome, launch_chrome, run_presentation_watchdog_check, run_swap_ctrl_cmd_check
+    from e2e.smoke.web_harness import MOCK_STATUS, Diagnostics, find_chrome, launch_chrome, pin_english_locale, run_presentation_watchdog_check, run_swap_ctrl_cmd_check
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -94,6 +94,7 @@ def main() -> int:
             session_id = cdp.call("Target.attachToTarget", {"targetId": target_id, "flatten": True})["sessionId"]
 
             cdp.call("Page.enable", session_id=session_id)
+            pin_english_locale(cdp, session_id)
             cdp.call("Runtime.enable", session_id=session_id)
             cdp.call("Network.enable", session_id=session_id)
 

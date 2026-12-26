@@ -95,7 +95,7 @@ def launch_chrome(
         "--no-default-browser-check",
         f"--user-data-dir={profile_dir}",
         "--remote-debugging-port=0",
-        "--lang=en-US",
+        f"--lang={os.environ.get('WEB_SMOKE_LANG', 'en-US')}",
         "--window-size=1280,900",
     ]
     if extra_flags:
@@ -141,6 +141,33 @@ def launch_chrome(
     raise TimeoutError(f"Timed out waiting for Chrome DevToolsActivePort{_tail_stderr(stderr_file)}")
 
 
+def pin_english_locale(cdp: Any, sid: str) -> None:
+    """Pin the web UI language to English for a CDP session.
+
+    The web UI picks its language from navigator.languages, which follows the OS
+    locale -- Chrome's --lang flag and Emulation.setLocaleOverride do not change
+    it, and many smoke checks assert English strings. Must be called before the
+    first Page.navigate of the session. No-op when WEB_SMOKE_NO_LOCALE_PIN=1.
+    """
+    if os.environ.get("WEB_SMOKE_NO_LOCALE_PIN"):
+        return
+    try:
+        cdp.call(
+            "Page.addScriptToEvaluateOnNewDocument",
+            {
+                "source": (
+                    "try { Object.defineProperty(navigator, 'languages', "
+                    "{ get: () => ['en-US', 'en'] }); } catch (e) {}"
+                    "try { Object.defineProperty(navigator, 'language', "
+                    "{ get: () => 'en-US' }); } catch (e) {}"
+                )
+            },
+            session_id=sid,
+        )
+    except Exception:
+        pass
+
+
 def open_cdp_target(cdp: Any) -> tuple[str, str]:
     target_id = cdp.call("Target.createTarget", {"url": "about:blank"})["targetId"]
     sid = cdp.call("Target.attachToTarget", {"targetId": target_id, "flatten": True})["sessionId"]
@@ -148,6 +175,7 @@ def open_cdp_target(cdp: Any) -> tuple[str, str]:
     cdp.call("Page.enable", session_id=sid)
     cdp.call("Runtime.enable", session_id=sid)
     cdp.call("Network.enable", session_id=sid)
+    pin_english_locale(cdp, sid)
     return target_id, sid
 
 
