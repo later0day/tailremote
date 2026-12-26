@@ -598,6 +598,43 @@ jobs:
             release-artifacts/tailremote_*.deb
             release-artifacts/SHA256SUMS.txt
 
+      - name: Generate updates.tailremote.com latest.json manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${{ needs.meta.outputs.version }}"
+          TAG="${{ needs.meta.outputs.tag }}"
+          node scripts/generate-latest-json.mjs \
+            --version "$V" \
+            --tag "$TAG" \
+            --repo "LewisOrton/tailremote" \
+            --artifacts-dir release-artifacts \
+            --notes "TailRemote $TAG" \
+            --output release-artifacts/latest.json
+          # Cross-check the manifest against the workflow's own SHA256SUMS.txt
+          # so a bad manifest can never reach the updater fleet.
+          node - <<'EOF'
+          const fs = require('node:fs');
+          const manifest = JSON.parse(fs.readFileSync('release-artifacts/latest.json', 'utf8'));
+          const sums = {};
+          for (const line of fs.readFileSync('release-artifacts/SHA256SUMS.txt', 'utf8').split('\n')) {
+            const m = line.trim().match(/^([0-9a-f]{64})\s+\*?(.+)$/);
+            if (m) sums[m[2]] = m[1];
+          }
+          const problems = [];
+          for (const [key, entry] of Object.entries(manifest.platforms)) {
+            const file = entry.urls[0].split('/').pop();
+            const expected = sums[file];
+            if (!expected) { problems.push(`${key}: ${file} missing from SHA256SUMS.txt`); continue; }
+            if (expected !== entry.sha256) problems.push(`${key}: manifest sha256 != SHA256SUMS.txt`);
+          }
+          if (problems.length) { console.error('latest.json cross-check failed:\n' + problems.join('\n')); process.exit(1); }
+          console.log(`latest.json cross-check OK (${Object.keys(manifest.platforms).length} platforms)`);
+          EOF
+          # Attach the manifest to the GitHub release so updates.tailremote.com
+          # can be repointed/proxied from a signed, attested source of truth.
+          gh release upload "$TAG" release-artifacts/latest.json --clobber
+
       - name: Upload fallback binaries to Cloudflare R2 (if configured)
         if: needs.meta.outputs.publish_cloudflare == 'true' && needs.meta.outputs.windows_signing == 'signpath'
         env:
