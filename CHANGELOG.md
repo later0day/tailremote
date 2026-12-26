@@ -3,6 +3,22 @@
 All notable changes to TailRemote are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## v2.5.1 (2026-12-27)
+
+Community fork maintenance release (AGPL-3.0): security upgrade and release-supply-chain hardening. Fork builds are unsigned; see the release notes before installing.
+
+### Security
+- **Mbed TLS 3.6.4 → 3.6.8 LTS**: Upgraded the pinned TailRTC DTLS library four LTS patch releases, picking up RNG, sigalg, and TLS 1.2 fixes; 3.6.x support ends 2027-03-28. Tarball SHA-256 verified against the official GitHub release asset digest.
+
+### Fixes
+- **Drag-and-drop upload stall timeout**: Drop-queue uploads now arm the same 10-second stall timer as pasted uploads, so a stalled network transfer surfaces an error instead of hanging the UI forever.
+- **Web smoke suite on non-English systems**: The suite pins its UI language to English per CDP target (`navigator.languages` follows the OS locale; Chrome's `--lang` cannot change it), fixing guaranteed failures on zh-CN/ja/… hosts.
+- **Windows inline status escaping test**: Moved `escapeInlineJson` into the shared JSON module and added unit tests covering `</script>` injection, U+2028/U+2029 separators, and truncated UTF-8 sequences.
+
+### Release tooling
+- **Automated `latest.json` manifest**: The updater manifest is now generated inside the release workflow, cross-checked per platform against `SHA256SUMS.txt`, and attached to the GitHub release, closing the out-of-band manual step.
+- **Linux deb update integrity**: The manifest generator now emits the `linux-deb-amd64` / `linux-deb-arm64` platform entries the deb updaters parse, so deb update commands carry the manifest sha256 and keep the `sha256sum -c` guard instead of falling back to URL guessing.
+
 ## v2.5.0 (2026-12-25)
 
 Merry Christmas! Here is v2.5.0, my Christmas gift release 🎄
