@@ -124,7 +124,8 @@ jobs:
           swiftc --version
           VER=$(xcodebuild -version | tr '\n' '-' | tr -cs 'A-Za-z0-9._-' '_')
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
-          if ! swiftc --version 2>/dev/null | grep -q "Swift 6"; then
+          # swiftc reports "Apple Swift version 6.3.3 (...)"; match the major digit.
+          if ! swiftc --version 2>/dev/null | grep -Eq "Swift version (5\.[4-9]|[6-9])\."; then
             echo "::error::This runner image does not provide Swift 6 (required by TailRemote)."
             exit 1
           fi
