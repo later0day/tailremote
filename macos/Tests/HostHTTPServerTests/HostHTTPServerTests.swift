@@ -718,7 +718,11 @@ final class HostHTTPServerTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(start), 2)
         XCTAssertEqual(openTransfers(), 1, "download must remain stalled while status completes")
         client.close(reset: true)
-        for _ in 0..<100 {
+        // NWConnection does not surface a send callback after a TCP RST, so the file
+        // descriptor closes only when the connection eventually unwinds (idle timer
+        // or queue drain). Poll up to 30s — the fast path still exits in milliseconds
+        // because openTransfers() hits 0 immediately on healthy teardown.
+        for _ in 0..<3000 {
             if openTransfers() == 0 { break }
             try await Task.sleep(for: .milliseconds(10))
         }
