@@ -11,7 +11,7 @@ Community fork maintenance release (AGPL-3.0). Fork builds are unsigned; see the
 - **Release reliability under hosted-runner capacity pressure**: The macOS build now queues on both the macos-26 and macos-15 hosted pools (first pool to supply a runner wins), so a queue timeout on the newest label no longer cancels the release.
 - **Flaky stalled-download test**: The file-descriptor release assertion now polls up to 30 seconds with an early exit (healthy teardown still completes in milliseconds), fixing intermittent macOS CI failures.
 
-## v2.5.1 (2026-12-27)
+## v2.5.1 (2026-12-27, fork)
 
 Community fork maintenance release (AGPL-3.0): security upgrade and release-supply-chain hardening. Fork builds are unsigned; see the release notes before installing.
 
@@ -26,6 +26,23 @@ Community fork maintenance release (AGPL-3.0): security upgrade and release-supp
 ### Release tooling
 - **Automated `latest.json` manifest**: The updater manifest is now generated inside the release workflow, cross-checked per platform against `SHA256SUMS.txt`, and attached to the GitHub release, closing the out-of-band manual step.
 - **Linux deb update integrity**: The manifest generator now emits the `linux-deb-amd64` / `linux-deb-arm64` platform entries the deb updaters parse, so deb update commands carry the manifest sha256 and keep the `sha256sum -c` guard instead of falling back to URL guessing.
+## v2.5.1 (2026-12-27, upstream)
+
+> Native apps for iPad, Android, Desktop & Steam Deck: [tailremote.com/apps](https://tailremote.com/apps/) (feedback: [#179](https://github.com/LewisOrton/tailremote/issues/179)).
+
+### Highlights
+- **Automatic HDR10 in Maxxing mode**: HDR10 is now negotiated automatically when both host display and viewer browser support HEVC Main10, with a live `H.265 HDR` indicator in the Stats HUD (removing the manual HDR toggle).
+- **Smoother LAN audio and lower input latency**: Bounded LAN video keyframe bursts so Opus audio stays uninterrupted alongside 4K video, improved SCTP latency, and improved Windows timer precision.
+- **Cleaner controls**: Removed the Wake-on-LAN device list from the web stream settings panel, simplified desktop panel wake status to `Waking up...`, allowed dragging the Linux panel window from any empty background area, and kept the Diagnostics panel open when clicking the remote screen.
+
+### Fixes
+- **Windows Intel QSV hardware encoding**: Fixed async Media Foundation stream-change handling so Intel QSV hardware H.264 encoders no longer fail startup negotiation and fall back to software encoding (#377).
+- **iPhone paste reliability**: Read plain text directly from clipboard items before falling back so dismissing the iOS paste prompt reliably syncs text to the remote host (#376).
+- **Linux Wayland focus stealing**: Only poll the Wayland clipboard when shared data-control is available so active sessions no longer steal window focus on GNOME and KDE (#365).
+- **Linux GNOME lock screen and first frame**: Automatically wake the idle GNOME shield before starting capture, guide viewers when no desktop session is active, and replay the last cached frame on RTCP PLI/FIR requests (#354, #359).
+- **Linux VA-API compatibility**: Check `DRM_PRIME_2` support before DMA-BUF import to prevent hardware capture failures on unsupported GPU drivers (#353).
+- **macOS Korean input**: Toggle Korean and ASCII input sources properly on `HangulMode` key presses (#251).
+- **Host identity and macOS performance**: Added stable `deviceId` advertising over mDNS/LAN and cached macOS Tailscale executable signature checks.
 
 ## v2.5.0 (2026-12-25)
 
