@@ -46,8 +46,9 @@ final class CloudflareWorkerdTests: XCTestCase {
             secret: String(repeating: "a", count: 64),
             handler: { try await handler.handle($0) },
             statusProvider: { ["name": "isolated-swift-host", "platform": "macos",
-                "displays": [],
-                "codecs": ["H264"], "viewing": false,
+                "displays": [["id": "fixture", "name": "Fixture", "primary": true,
+                    "width": 1280, "height": 720, "pixelWidth": 1280, "pixelHeight": 720, "refreshRate": 60]],
+                "codecs": ["H264"], "viewing": false, "screenRecording": true, "accessibility": true,
                 "direct": ["token": "must-never-reach-viewer"]] },
             session: http,
             onViewerLease: { _, _ in true }, onViewerRevoke: { _ in true })
@@ -143,11 +144,14 @@ final class CloudflareWorkerdTests: XCTestCase {
         // free to serve API requests while it drives the page.
         try await eventually("Browser integration timed out", timeout: 40) { !browser.isRunning }
         XCTAssertEqual(browser.terminationStatus, 0, "Browser → Worker → Swift integration failed")
+        let browserOffers = await handler.browserOffers
+        XCTAssertGreaterThan(browserOffers, 0, "real page must pass its permission gate and send an actual browser SDP offer")
         await relay.stop()
     }
 }
 
 private actor WorkerdHandler {
+    var browserOffers = 0
     var cancelled = 0
     var slowStarted = 0
     private var active = 0
@@ -164,6 +168,7 @@ private actor WorkerdHandler {
             return .init(status: 422, error: "Isolated offer rejected.")
         }
         if request.path == "/api/offer" {
+            if (request.body?["sdp"] as? String)?.hasPrefix("v=0") == true { browserOffers += 1 }
             return .init(status: 200, body: ["sessionID": "fixture-\(request.rid)", "sdp": "isolated-answer",
                 "echo": request.body?["sdp"] ?? "", "rid": request.rid])
         }

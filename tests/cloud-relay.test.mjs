@@ -3,7 +3,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { relayPath, relayIceServers } from '../web/cloud.js';
+import { relayPath, relayIceServers, cloudStatusToHost } from '../web/cloud.js';
 
 test('relayPath maps whitelisted native endpoints to relay endpoints', () => {
   assert.equal(relayPath('/api/status'), '/api/relay/host-status');
@@ -72,5 +72,18 @@ test('raw cloud probe resolves to native mode on a legacy 404 and is cached', as
   } finally {
     globalThis.window = previousWindow;
     globalThis.fetch = previousFetch;
+  }
+});
+
+
+test('cloud host permission gate uses actual boolean snapshot fields without inventing a grant', () => {
+  const granted = cloudStatusToHost({ screenRecording: true, accessibility: true, lan: ['private'], token: 'discard' });
+  assert.equal(granted.screenRecording, true);
+  assert.equal(granted.accessibility, true);
+  assert.equal(granted.lan, undefined);
+  assert.equal(granted.token, undefined);
+  for (const value of [false, undefined, 'true', 1]) {
+    assert.equal(cloudStatusToHost({ screenRecording: value, accessibility: value }).screenRecording, false);
+    assert.equal(cloudStatusToHost({ screenRecording: value, accessibility: value }).accessibility, false);
   }
 });

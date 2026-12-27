@@ -1,5 +1,5 @@
 import { api, readStorage, writeStorage } from './api.js';
-import { isCloudMode } from './cloud.js';
+import { isCloudMode, cloudStatusToHost } from './cloud.js';
 import { setAudioOffer } from './codec.js';
 import { resolveOfferMaxSize, sameOfferMaxSize, viewerMatchTarget } from './display-mode.js';
 import { installDisplaySwitcher } from './display-switcher.js';
@@ -308,25 +308,6 @@ function startViewer() {
       : t('conn.noDisplay');
     overlay.showConnection(message, true);
     $('addVirtualButton').hidden = status.virtualDisplays === false;
-  }
-
-  // Cloudflare Direct mode: normalize the relay host-status snapshot into
-  // the host shape the viewer consumes. Field whitelist per contract §5 —
-  // the relay already strips everything else; unknown fields stay absent,
-  // never fabricated. hostOnline reflects the WSS signaling uplink only:
-  // it does NOT mean media (WebRTC) is reachable.
-  function cloudStatusToHost(status) {
-    return {
-      name: status.name || 'Mac',
-      platform: status.platform || 'macos',
-      deviceId: status.deviceId,
-      displays: Array.isArray(status.displays) ? status.displays : [],
-      codecs: Array.isArray(status.codecs) ? status.codecs : [],
-      viewing: Boolean(status.viewing),
-      sessionLocked: Boolean(status.sessionLocked),
-      lastSessionError: status.lastSessionError,
-      update: null,
-    };
   }
 
   let cloudUi = false;

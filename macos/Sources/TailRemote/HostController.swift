@@ -357,9 +357,12 @@ final class HostController {
     /// Cloud hello/status snapshot whitelist (docs §6). No URLs, no
     /// tokens, no local-only fields.
     func cloudflareStatusSnapshot() -> [String: Any] {
+        let permissions = PlatformPermissions.status()
         var payload: [String: Any] = [
             "name": deviceName,
             "platform": "macos",
+            "screenRecording": permissions["screen"] ?? false,
+            "accessibility": permissions["control"] ?? false,
             "viewing": media.sessionCount > 0,
             "displays": displays.list(),
             "codecs": media.supportedCodecs

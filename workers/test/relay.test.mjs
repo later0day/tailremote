@@ -143,7 +143,7 @@ test('hello carries no secret; ready response and status snapshot stored', async
   try {
     const host = new FakeNativeHost(mf);
     await host.connect();
-    const sent = { v: 2, type: 'hello', status: { name: 'mac-mini', platform: 'macos', deviceId: 'xyz', displays: [{ id: 'd1' }], codecs: ['H264'], viewing: true, sessionLocked: false, lastSessionError: 'x'.repeat(500), url: 'http://leak', direct: 'token-leak', lan: [{ ip: '10.0.0.2' }] } };
+    const sent = { v: 2, type: 'hello', status: { name: 'mac-mini', platform: 'macos', deviceId: 'xyz', displays: [{ id: 'd1' }], codecs: ['H264'], screenRecording: true, accessibility: false, viewing: true, sessionLocked: false, lastSessionError: 'x'.repeat(500), url: 'http://leak', direct: 'token-leak', lan: [{ ip: '10.0.0.2' }] } };
     host.send(sent);
     const ready = await host.nextFrame();
     assert.equal(ready.type, 'ready');
@@ -160,6 +160,8 @@ test('hello carries no secret; ready response and status snapshot stored', async
     assert.equal(status.platform, 'macos');
     assert.equal(status.deviceId, 'xyz');
     assert.equal(status.hostOnline, true);
+    assert.equal(status.screenRecording, true);
+    assert.equal(status.accessibility, false);
     assert.equal(status.lastSessionError.length, 200); // truncated
     assert.equal(status.url, undefined);
     assert.equal(status.direct, undefined);

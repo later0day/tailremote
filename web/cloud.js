@@ -131,3 +131,20 @@ export function relayLogin(password) {
 export function relayLogout() {
   return relayFetch('/api/relay/logout', {});
 }
+
+// Safe host shape consumed by the actual viewer permission gate.
+export function cloudStatusToHost(status) {
+  return {
+    name: status.name || 'Mac',
+    platform: status.platform || 'macos',
+    deviceId: status.deviceId,
+    displays: Array.isArray(status.displays) ? status.displays : [],
+    codecs: Array.isArray(status.codecs) ? status.codecs : [],
+    viewing: Boolean(status.viewing),
+    screenRecording: status.screenRecording === true,
+    accessibility: status.accessibility === true,
+    sessionLocked: Boolean(status.sessionLocked),
+    lastSessionError: status.lastSessionError,
+    update: null,
+  };
+}

@@ -28,6 +28,7 @@ def main():
             cdp.call('Page.enable', session_id=sid)
             cdp.call('Runtime.enable', session_id=sid)
             pin_english_locale(cdp, sid)
+            cdp.call('Page.addScriptToEvaluateOnNewDocument', {'source': "const realFetch = globalThis.fetch; globalThis.__cfObservedOffers = 0; globalThis.fetch = function(input, init) { if (String(input).endsWith('/api/relay/offer')) globalThis.__cfObservedOffers++; return realFetch.apply(this, arguments); };"}, session_id=sid)
             cdp.call('Page.navigate', {'url': base}, session_id=sid)
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
@@ -45,6 +46,13 @@ def main():
                 time.sleep(.02)
             else:
                 raise RuntimeError('Browser cookie login did not complete')
+            offer_deadline = time.monotonic() + 12
+            while time.monotonic() < offer_deadline:
+                if cdp.evaluate("globalThis.__cfObservedOffers > 0", sid):
+                    break
+                time.sleep(.02)
+            else:
+                raise RuntimeError('Real viewer UI did not pass its permission gate and send an offer')
             result = cdp.evaluate("""(async () => {
               const {api} = await import('/api.js');
               const {relayLogout} = await import('/cloud.js');
@@ -70,7 +78,7 @@ def main():
               return true;
             })()""", sid)
             assert result is True
-            print('PASS: real browser password UI, HttpOnly Cookie login, host-status, offer, audio/stream/display/delete, unsupported API, logout (8 checks)')
+            print('PASS: real viewer UI initiated SDP offer; real browser password UI, HttpOnly Cookie login, host-status, offer, audio/stream/display/delete, unsupported API, logout (8 checks)')
         finally:
             cdp.close()
             chrome.terminate()

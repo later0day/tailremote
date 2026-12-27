@@ -100,7 +100,7 @@
 
 ```
 name, platform, deviceId?, displays[], codecs[], viewing,
-sessionLocked?, lastSessionError?(截断200字符)
+screenRecording, accessibility, sessionLocked?, lastSessionError?(截断200字符)
 ```
 
 `displays[]` 内只允许 `id/name` 字符串、`width/height/pixelWidth/pixelHeight/refreshRate` 有限数值及 `primary/isVirtual/hdr/canRestore/cursorBaked` 布尔值；codecs 只允许短字母数字字符串。所有未知嵌套字段均丢弃。

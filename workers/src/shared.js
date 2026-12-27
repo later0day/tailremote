@@ -78,7 +78,7 @@ export function timingSafeEqualHex(a, b) {
 // localSettings, and any unknown key at any depth) is dropped before it
 // ever reaches a viewer.
 const STATUS_STRING_FIELDS = ['name', 'platform', 'deviceId'];
-const STATUS_BOOL_FIELDS = ['viewing', 'sessionLocked'];
+const STATUS_BOOL_FIELDS = ['viewing', 'sessionLocked', 'screenRecording', 'accessibility'];
 const STATUS_ARRAY_FIELDS = ['displays', 'codecs'];
 const LAST_SESSION_ERROR_MAX = 200;
 const MAX_DISPLAY_ENTRIES = 16;
