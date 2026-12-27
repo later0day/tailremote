@@ -6,10 +6,12 @@ on:
       - main
     paths:
       - 'web/**'
+      - 'workers/**'
       - 'scripts/minify-web.py'
       - 'scripts/minify_web_assets.py'
       - 'tests/*.test.mjs'
       - 'tests/web_smoke.py'
+      - 'tests/cloud-browser-smoke.py'
       - 'tests/e2e/smoke/*'
       - 'tests/e2e/datachannel-recovery.test.mjs'
       - 'tests/linux/**'
@@ -38,6 +40,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       web: ${{ steps.filter.outputs.web }}
+      worker: ${{ steps.filter.outputs.worker }}
       tailrtc: ${{ steps.filter.outputs.tailrtc }}
       linux: ${{ steps.filter.outputs.linux }}
       macos: ${{ steps.filter.outputs.macos }}
@@ -61,6 +64,7 @@ jobs:
           set_all_true() {
             {
               echo "web=true"
+              echo "worker=true"
               echo "tailrtc=true"
               echo "linux=true"
               echo "macos=true"
@@ -85,6 +89,7 @@ jobs:
           fi
 
           web=false
+          worker=false
           tailrtc=false
           linux=false
           macos=false
@@ -97,11 +102,16 @@ jobs:
                 ;;
               web/*|scripts/minify-web*|scripts/minify_web_assets.py)
                 web=true
+                worker=true
                 linux=true
                 macos=true
                 ;;
               tests/*.test.mjs|tests/web_smoke.py|tests/e2e/smoke/*|tests/e2e/datachannel-recovery.test.mjs)
                 web=true
+                ;;
+              workers/*|tests/cloud-browser-smoke.py)
+                worker=true
+                macos=true
                 ;;
               tailrtc/*)
                 tailrtc=true
@@ -123,6 +133,7 @@ jobs:
 
           {
             echo "web=$web"
+            echo "worker=$worker"
             echo "tailrtc=$tailrtc"
             echo "linux=$linux"
             echo "macos=$macos"
@@ -153,6 +164,32 @@ jobs:
         env:
           WEB_E2E_CHROME: /usr/bin/google-chrome
         run: node --test tests/e2e/datachannel-recovery.test.mjs
+
+  worker-checks:
+    name: Cloudflare Worker & DO Integration
+    needs: changes
+    if: needs.changes.outputs.worker == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.24.0'
+      - name: Install Bun
+        run: npm install --global bun@1.3.5
+      - name: Install locked Worker dependencies
+        working-directory: workers
+        run: bun install --frozen-lockfile
+      - name: Run real workerd tests
+        working-directory: workers
+        run: bun run test
+      - name: Validate Worker bundle and assets
+        working-directory: workers
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: bun run dry-run --outdir "${RUNNER_TEMP}/tailremote-worker"
 
   tailrtc-tests:
     name: TailRTC C Unit Tests (ASan/UBSan)
@@ -286,7 +323,20 @@ jobs:
       - name: Build minimal Mbed TLS 3.6.x
         run: ./tailrtc/scripts/build_mbedtls_min.sh
 
+      - name: Set up Node.js for Swift/workerd/browser integration
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.24.0'
+
+      - name: Install Bun and locked Worker dependencies
+        run: |
+          npm install --global bun@1.3.5
+          cd workers
+          bun install --frozen-lockfile
+
       - name: Run macOS HostHTTPServerTests
+        env:
+          TAILREMOTE_SETTINGS_PATH: ${{ runner.temp }}/tailremote-tests/settings.json
         run: swift test --package-path macos --filter HostHTTPServerTests
 
       - name: Run macOS release contract tests
