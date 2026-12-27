@@ -1,12 +1,14 @@
 // Shared helpers for the TailRemote Cloudflare Direct relay Worker.
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const MAX_FRAME_BYTES = 256 * 1024; // 256 KiB per JSON text frame (UTF-8 bytes)
 export const MAX_IN_FLIGHT = 8;           // concurrent host requests per host
 export const DEFAULT_TIMEOUT_MS = 10_000; // ordinary relayed requests
 export const OFFER_TIMEOUT_MS = 30_000;   // /api/offer (codec negotiation)
 export const HEARTBEAT_INTERVAL_MS = 20_000;
 export const HEARTBEAT_DEADLINE_MS = 60_000;
+export const VIEWER_LEASE_MS = 60_000;
+export const REVOCATION_TIMEOUT_MS = 5_000;
 export const VIEWER_SESSION_TTL_MS = 30 * 60_000; // 30 minutes, sliding
 export const VIEWER_SESSION_RENEW_MS = 15 * 60_000;
 export const MAX_VIEWER_SESSIONS = 2;

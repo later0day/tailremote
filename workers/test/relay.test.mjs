@@ -17,7 +17,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import { once, EventEmitter } from 'node:events';
+import http from 'node:http';
 import WebSocket from 'ws';
 import { makeMiniflare, HOST_SECRET, VIEWER_SECRET } from './runtime.mjs';
 
@@ -32,13 +33,17 @@ function makeRequest(pathname, init = {}) {
 }
 
 // A real WebSocket "native host" client: connects through the workerd
-// server, speaks the v1 frame protocol.
+// server, speaks the v2 frame protocol.
 class FakeNativeHost {
   constructor(mf) {
     this.mf = mf;
     this.ws = null;
     this.pendingFrames = [];
     this.awaiting = [];
+    this.autoAcknowledgeRevocations = true;
+    this.revocations = [];
+    this.controls = new EventEmitter();
+    this.leases = new Map();
     this.respondWith = null; // (frame) => response promise or null
   }
   async connect(secret = HOST_SECRET) {
@@ -53,6 +58,13 @@ class FakeNativeHost {
   }
   #onMessage(event) {
     const frame = JSON.parse(event.data);
+    if (frame.type === 'viewer-lease') { this.leases.set(frame.viewerId, frame); return; }
+    if (frame.type === 'revoke') {
+      this.revocations.push(frame);
+      this.controls.emit('revoke', frame);
+      if (this.autoAcknowledgeRevocations) this.send({ v: 2, type: 'revoked', viewerId: frame.viewerId, revocationId: frame.revocationId });
+      return;
+    }
     const waiter = this.awaiting.shift();
     if (waiter) { clearTimeout(waiter.timer); waiter.resolve(frame); }
     else this.pendingFrames.push(frame);
@@ -78,7 +90,7 @@ class FakeNativeHost {
     return waiter.promise;
   }
   async hello(status = { name: 'mac-mini', platform: 'macos', displays: [], codecs: ['H264'], viewing: false }) {
-    this.send({ v: 1, type: 'hello', status });
+    this.send({ v: 2, type: 'hello', status });
     return this.nextFrame();
   }
   close() {
@@ -119,7 +131,7 @@ test('host WSS: Bearer auth before upgrade, wrong secret rejected', async () => 
     await host.connect(HOST_SECRET);
     const ready = await host.hello();
     assert.equal(ready.type, 'ready');
-    assert.equal(ready.v, 1);
+    assert.equal(ready.v, 2);
     host.close();
   } finally {
     await mf.dispose();
@@ -131,7 +143,7 @@ test('hello carries no secret; ready response and status snapshot stored', async
   try {
     const host = new FakeNativeHost(mf);
     await host.connect();
-    const sent = { v: 1, type: 'hello', status: { name: 'mac-mini', platform: 'macos', deviceId: 'xyz', displays: [{ id: 'd1' }], codecs: ['H264'], viewing: true, sessionLocked: false, lastSessionError: 'x'.repeat(500), url: 'http://leak', direct: 'token-leak', lan: [{ ip: '10.0.0.2' }] } };
+    const sent = { v: 2, type: 'hello', status: { name: 'mac-mini', platform: 'macos', deviceId: 'xyz', displays: [{ id: 'd1' }], codecs: ['H264'], viewing: true, sessionLocked: false, lastSessionError: 'x'.repeat(500), url: 'http://leak', direct: 'token-leak', lan: [{ ip: '10.0.0.2' }] } };
     host.send(sent);
     const ready = await host.nextFrame();
     assert.equal(ready.type, 'ready');
@@ -211,7 +223,7 @@ test('API -> WSS request -> response correlation (rid pairing)', async () => {
     const { cookie } = await login(mf);
 
     host.respondWith = (frame) => ({
-      v: 1, type: 'response', rid: frame.rid, status: 200, body: { sessionID: 'sess-123', sdp: 'v=0...' },
+      v: 2, type: 'response', rid: frame.rid, status: 200, body: { sessionID: 'sess-123', sdp: 'v=0...' },
     });
 
     const offerRes = await mfDispatch(mf, {
@@ -228,7 +240,7 @@ test('API -> WSS request -> response correlation (rid pairing)', async () => {
     // The request frame the host received must follow the contract shape.
     const reqFrame = host.pendingFrames.find((f) => f.type === 'request');
     assert.ok(reqFrame, 'host saw request frame');
-    assert.equal(reqFrame.v, 1);
+    assert.equal(reqFrame.v, 2);
     assert.equal(reqFrame.method, 'POST');
     assert.equal(reqFrame.path, '/api/offer');
     assert.equal(reqFrame.body.sdp, 'offer-sdp');
@@ -252,7 +264,7 @@ test('session action + delete relay to native paths; non-whitelisted paths rejec
     // Bind the media session to this viewer via an offer response first
     // (mirrors the browser flow: POST /api/relay/offer → sessionID).
     host.respondWith = (frame) => ({
-      v: 1, type: 'response', rid: frame.rid,
+      v: 2, type: 'response', rid: frame.rid,
       status: frame.path === '/api/offer' ? 200 : 204,
       body: frame.path === '/api/offer' ? { sessionID: 'sess-1', sdp: 'x' } : {},
     });
@@ -315,7 +327,7 @@ test('cross-viewer session access is forbidden', async () => {
     const { cookie: cookieA } = await login(mf);
     const { cookie: cookieB } = await login(mf);
 
-    host.respondWith = (frame) => ({ v: 1, type: 'response', rid: frame.rid, status: 200, body: { sessionID: 'sess-A', sdp: 'x' } });
+    host.respondWith = (frame) => ({ v: 2, type: 'response', rid: frame.rid, status: 200, body: { sessionID: 'sess-A', sdp: 'x' } });
     // Viewer A creates a session via offer.
     const resA = await mfDispatch(mf, {
       url: '/api/relay/offer',
@@ -357,7 +369,7 @@ test('host disconnect: pending requests fail; relays report 503; reconnect repla
     await new Promise((r) => setTimeout(r, 100));
     host.close();
     const res = await pendingPromise;
-    assert.ok(res.status === 502 || res.status === 503, `status ${res.status}`);
+    assert.ok(res.status === 401 || res.status === 502 || res.status === 503, `status ${res.status}`);
 
     // Offline now.
     const offline = await mfDispatch(mf, {
@@ -374,7 +386,7 @@ test('host disconnect: pending requests fail; relays report 503; reconnect repla
     await host2.connect();
     await host2.hello();
     const { cookie: reconnectedCookie } = await login(mf);
-    host2.respondWith = (frame) => ({ v: 1, type: 'response', rid: frame.rid, status: 200, body: { sdp: 'answer2' } });
+    host2.respondWith = (frame) => ({ v: 2, type: 'response', rid: frame.rid, status: 200, body: { sdp: 'answer2' } });
     const res2 = await mfDispatch(mf, {
       url: '/api/relay/offer',
       method: 'POST',
@@ -398,7 +410,7 @@ test('request timeout returns 504 and notifies host to drop the rid', async () =
     const { cookie } = await login(mf);
     // Bind a media session first (host answers the offer; never the stream).
     host.respondWith = (frame) => frame.path === '/api/offer'
-      ? { v: 1, type: 'response', rid: frame.rid, status: 200, body: { sessionID: 'sess-t', sdp: 'x' } }
+      ? { v: 2, type: 'response', rid: frame.rid, status: 200, body: { sessionID: 'sess-t', sdp: 'x' } }
       : null;
     const offerRes = await mfDispatch(mf, {
       url: '/api/relay/offer',
@@ -453,7 +465,7 @@ test('oversized frames are rejected; oversized HTTP bodies 413', async () => {
     assert.equal(res.status, 413);
 
     // Oversized WSS frame drops the host connection (contract).
-    host.send({ v: 1, type: 'hello', status: { name: 'x'.repeat(300 * 1024) } });
+    host.send({ v: 2, type: 'hello', status: { name: 'x'.repeat(300 * 1024) } });
     await new Promise((r) => setTimeout(r, 200));
     const offline = await mfDispatch(mf, {
       url: '/api/relay/host-status',
@@ -510,9 +522,10 @@ test('viewer secret never works as host bearer and vice versa', async () => {
   }
 });
 
-test('logout invalidates the session cookie', async () => {
+test('logout invalidates the session cookie after host acknowledgement', async () => {
   const mf = await makeMiniflare();
   try {
+    const host = new FakeNativeHost(mf); await host.connect(); await host.hello();
     const { cookie } = await login(mf);
     const out = await mfDispatch(mf, {
       url: '/api/relay/logout',
@@ -540,7 +553,7 @@ test('in-flight cap: 9th concurrent request gets 429', async () => {
     const { cookie } = await login(mf);
     // Bind one media session; host answers the offer but never stream posts.
     host.respondWith = (frame) => frame.path === '/api/offer'
-      ? { v: 1, type: 'response', rid: frame.rid, status: 200, body: { sessionID: 'sess-c', sdp: 'x' } }
+      ? { v: 2, type: 'response', rid: frame.rid, status: 200, body: { sessionID: 'sess-c', sdp: 'x' } }
       : null;
     const offerRes = await mfDispatch(mf, {
       url: '/api/relay/offer',
@@ -587,7 +600,7 @@ test('hibernation reconstructs the tagged ready host and preserves lastSeen', as
     assert.equal(res.status, 200);
     assert.equal((await res.json()).hostOnline, true);
     // No second hello: this request must traverse the recovered socket.
-    host.respondWith = (frame) => ({ v: 1, type: 'response', rid: frame.rid, status: 200, body: { sessionID: 'after-wake' } });
+    host.respondWith = (frame) => ({ v: 2, type: 'response', rid: frame.rid, status: 200, body: { sessionID: 'after-wake' } });
     const offer = await mfDispatch(mf, { url: '/api/relay/offer', method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(offer.status, 200);
     assert.equal((await offer.json()).sessionID, 'after-wake');
@@ -602,8 +615,8 @@ test('heartbeat echoes the original timestamp, including after hibernation', asy
     await host.connect();
     await host.hello();
     await mf.unsafeEvictDurableObject('relay-test', 'RelayState', { name: 'singleton', webSockets: 'hibernate' });
-    host.send({ v: 1, type: 'ping', t: 123456789.25 });
-    assert.deepEqual(await host.nextFrame(), { v: 1, type: 'pong', t: 123456789.25 });
+    host.send({ v: 2, type: 'ping', t: 123456789.25 });
+    assert.deepEqual(await host.nextFrame(), { v: 2, type: 'pong', t: 123456789.25 });
     host.close();
   } finally { await mf.dispose(); }
 });
@@ -657,7 +670,7 @@ test('UTF-8 limits cover multibyte HTTP bodies and the full outbound envelope', 
       assert.equal(res.status, 413);
     }
     const closed = once(host.ws, 'close');
-    host.send({ v: 1, type: 'status', status: { name: '界'.repeat(90_000) } });
+    host.send({ v: 2, type: 'status', status: { name: '界'.repeat(90_000) } });
     await closed;
     assert.equal((await mfDispatch(mf, { url: '/api/relay/host-status', headers: { Cookie: cookie } })).status, 401);
   } finally { await mf.dispose(); }
@@ -742,5 +755,176 @@ test('hibernation cannot reset a silent host deadline or retain its viewer cooki
     }
     assert.equal(status, 401, 'persisted silence must be enforced by the real DO alarm');
     host.close();
+  } finally { await mf.dispose(); }
+});
+
+
+async function probe(mf, path = 'state') {
+  const ns = await mf.getDurableObjectNamespace('RELAY_STATE');
+  return ns.get(ns.idFromName('singleton')).fetch('http://test/__test/' + path);
+}
+async function bodyHasStarted(mf) {
+  const deadline = Date.now() + 2000;
+  while (Date.now() < deadline) {
+    if ((await (await probe(mf)).json()).bodyStarted > 0) return;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.fail('production handleRelay never started reading the incomplete body');
+}
+function incompleteOffer(base, cookie) {
+  let resolve, reject;
+  const response = new Promise((a, b) => { resolve = a; reject = b; });
+  const req = http.request(new URL('/api/relay/offer', base), {
+    method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+  }, res => { let text = ''; res.on('data', data => { text += data; });
+    res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(text) })); });
+  req.on('error', reject);
+  req.write('{"sdp":');
+  return { req, response };
+}
+for (const cause of ['logout', 'host replacement']) {
+  test('P1: incomplete real HTTP body cannot cross ' + cause, async () => {
+    const mf = await makeMiniflare({ probe: true });
+    let pending;
+    try {
+      const host = new FakeNativeHost(mf); await host.connect(); await host.hello();
+      const { cookie } = await login(mf);
+      pending = incompleteOffer(await mf.ready, cookie);
+      await bodyHasStarted(mf);
+      let current = host;
+      if (cause === 'logout') {
+        const out = await mfDispatch(mf, { url: '/api/relay/logout', method: 'POST',
+          headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: '{}' });
+        assert.equal(out.status, 200);
+        assert.equal(host.revocations.length, 1);
+      } else {
+        const closed = once(host.ws, 'close'); host.close(); await closed;
+        current = new FakeNativeHost(mf); await current.connect(); await current.hello();
+      }
+      pending.req.end('"old-viewer"}');
+      const response = await pending.response;
+      assert.equal(response.status, 401);
+      assert.equal(response.body.sdp, undefined);
+      assert.equal(current.pendingFrames.filter(f => f.type === 'request').length, 0,
+        'revoked identity must never be sent to the current/new host');
+      current.close();
+    } finally { pending?.req.destroy(); await mf.dispose(); }
+  });
+}
+
+test('P1: revocation cancels pending offer; late SDP is neither returned nor bound', async () => {
+  const mf = await makeMiniflare();
+  try {
+    const host = new FakeNativeHost(mf); await host.connect(); await host.hello();
+    const { cookie } = await login(mf);
+    const offer = mfDispatch(mf, { url: '/api/relay/offer', method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: '{"sdp":"pending"}' });
+    const frame = await host.nextFrame(); assert.equal(frame.type, 'request');
+    const out = await mfDispatch(mf, { url: '/api/relay/logout', method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(out.status, 200);
+    host.send({ v: 2, type: 'response', rid: frame.rid, status: 200,
+      body: { sessionID: 'late-session', sdp: 'must-not-escape' } });
+    const result = await offer;
+    assert.equal(result.status, 401); assert.equal((await result.json()).sdp, undefined);
+    const fresh = await login(mf);
+    const action = await mfDispatch(mf, { url: '/api/relay/sessions/late-session/audio', method: 'POST',
+      headers: { Cookie: fresh.cookie, 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(action.status, 403);
+    host.close();
+  } finally { await mf.dispose(); }
+});
+
+test('P1: missing revocation acknowledgement fails closed and drops host', async () => {
+  const mf = await makeMiniflare();
+  try {
+    const host = new FakeNativeHost(mf); host.autoAcknowledgeRevocations = false;
+    await host.connect(); await host.hello();
+    const { cookie } = await login(mf); const closed = once(host.ws, 'close');
+    const revocation = once(host.controls, 'revoke');
+    const logout = mfDispatch(mf, { url: '/api/relay/logout', method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: '{}' });
+    await revocation;
+    const response = await logout;
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).code, 'revocation-unconfirmed');
+    await closed;
+    assert.equal((await mfDispatch(mf, { url: '/api/relay/host-status', headers: { Cookie: cookie } })).status, 401);
+  } finally { await mf.dispose(); }
+});
+
+test('P1: TTL and login eviction notify only the revoked viewer and require matching acknowledgement', async () => {
+  const mf = await makeMiniflare({ probe: true });
+  try {
+    const host = new FakeNativeHost(mf); await host.connect(); await host.hello();
+    const a = await login(mf); const aid = (await a.res.json()).viewerId;
+    const b = await login(mf); const bid = (await b.res.json()).viewerId;
+    const c = await login(mf); assert.equal(c.res.status, 200);
+    assert.equal(host.revocations[0].viewerId, aid);
+    const signal = once(host.controls, 'revoke');
+    await probe(mf, 'expire?viewerId=' + bid);
+    const [revoked] = await signal; assert.equal(revoked.viewerId, bid);
+    assert.equal((await mfDispatch(mf, { url: '/api/relay/host-status', headers: { Cookie: b.cookie } })).status, 401);
+    assert.equal((await mfDispatch(mf, { url: '/api/relay/host-status', headers: { Cookie: c.cookie } })).status, 200);
+    host.close();
+  } finally { await mf.dispose(); }
+});
+
+test('P1: protocol v1 hosts cannot become ready', async () => {
+  const mf = await makeMiniflare();
+  try {
+    const host = new FakeNativeHost(mf); await host.connect(); const closed = once(host.ws, 'close');
+    host.send({ v: 1, type: 'hello', status: {} });
+    const response = await host.nextFrame(); assert.equal(response.type, 'error');
+    await closed;
+  } finally { await mf.dispose(); }
+});
+
+test('P1: wrong viewer or revocation id cannot acknowledge cleanup', async () => {
+  const mf = await makeMiniflare();
+  try {
+    const host = new FakeNativeHost(mf); host.autoAcknowledgeRevocations = false;
+    await host.connect(); await host.hello();
+    const { cookie } = await login(mf);
+    const signal = once(host.controls, 'revoke'); const closed = once(host.ws, 'close');
+    const logout = mfDispatch(mf, { url: '/api/relay/logout', method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: '{}' });
+    const [frame] = await signal;
+    host.send({ v: 2, type: 'revoked', revocationId: frame.revocationId, viewerId: 'wrong-viewer' });
+    assert.equal((await logout).status, 503);
+    await closed;
+  } finally { await mf.dispose(); }
+});
+
+
+test('P1: persisted pre-v2 viewer state fails closed after real DO reconstruction', async () => {
+  const mf = await makeMiniflare({ probe: true });
+  try {
+    const host = new FakeNativeHost(mf); await host.connect(); await host.hello();
+    const a = await login(mf); const id = (await a.res.json()).viewerId;
+    await probe(mf, 'legacy?viewerId=' + id);
+    await mf.unsafeEvictDurableObject('relay-test', 'RelayStateProbe', { name: 'singleton', webSockets: 'hibernate' });
+    const response = await mfDispatch(mf, { url: '/api/relay/host-status', headers: { Cookie: a.cookie } });
+    assert.equal(response.status, 401);
+    assert.equal(host.revocations[0].viewerId, id);
+    host.close();
+  } finally { await mf.dispose(); }
+});
+
+
+test('P1: replacement host cannot acknowledge old host cleanup', async () => {
+  const mf = await makeMiniflare();
+  try {
+    const old = new FakeNativeHost(mf); old.autoAcknowledgeRevocations = false;
+    await old.connect(); await old.hello(); const { cookie } = await login(mf);
+    const signal = once(old.controls, 'revoke');
+    const logout = mfDispatch(mf, { url: '/api/relay/logout', method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: '{}' });
+    await signal;
+    const current = new FakeNativeHost(mf); await current.connect(); await current.hello();
+    assert.equal((await logout).status, 503);
+    assert.equal(current.revocations.length, 0);
+    assert.equal((await login(mf)).res.status, 200);
+    current.close();
   } finally { await mf.dispose(); }
 });

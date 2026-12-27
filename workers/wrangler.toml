@@ -1,6 +1,9 @@
 name = "tailremote-relay"
 main = "src/worker.js"
 compatibility_date = "2026-04-07"
+workers_dev = true
+# Historical versions must not be reachable through public preview URLs.
+preview_urls = false
 
 # Static assets reuse the repository's web/ directory (no duplicated bundle).
 # run_worker_first routes ALL requests through the Worker first, so

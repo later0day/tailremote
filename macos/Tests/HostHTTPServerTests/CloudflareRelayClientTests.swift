@@ -55,7 +55,8 @@ final class CloudflareRelayClientTests: XCTestCase {
         configuration.connectionProxyDictionary = [:]
         let session = URLSession(configuration: configuration)
         let relay = CloudflareRelayClient(config: config, secret: secret,
-            handler: handler, statusProvider: statusProvider, session: session)
+            handler: handler, statusProvider: statusProvider, session: session,
+            onViewerLease: { _, _ in true }, onViewerRevoke: { _ in true })
         relays.append(relay)
         return relay
     }
@@ -103,10 +104,10 @@ final class CloudflareRelayClientTests: XCTestCase {
             // contract from the Mac side).
             let first = try await peer.receiveFrame()
             XCTAssertEqual(first["type"] as? String, "hello", "first frame from Mac must be hello")
-            XCTAssertEqual(first["v"] as? Int, 1)
+            XCTAssertEqual(first["v"] as? Int, 2)
             XCTAssertNotNil(first["status"] as? [String: Any])
             helloSeen.fulfill()
-            try await peer.sendFrame(["v": 1, "type": "ready"])
+            try await peer.sendFrame(["v": 2, "type": "ready"])
             // Connected phase: expect a heartbeat ping within the 20s
             // interval. Receiving it proves the client stayed connected.
             let second = try await peer.receiveFrame(matching: "ping")
@@ -205,9 +206,9 @@ final class CloudflareRelayClientTests: XCTestCase {
         )
         let serving = try await server.expectHandshake(secret: "e".repeated(64)) { peer in
             _ = try await peer.receiveFrame() // hello
-            try await peer.sendFrame(["v": 1, "type": "ready"])
+            try await peer.sendFrame(["v": 2, "type": "ready"])
             try await peer.sendFrame([
-                "v": 1, "type": "request", "rid": "rid-1", "viewerId": "viewer-1",
+                "v": 2, "type": "request", "rid": "rid-1", "viewerId": "viewer-1",
                 "method": "POST", "path": "/api/offer", "body": offerBody, "timeoutMs": 5000
             ])
             let response = try await peer.receiveFrame()
@@ -246,10 +247,10 @@ final class CloudflareRelayClientTests: XCTestCase {
         let rejectedCount = LockedCounter()
         let serving = try await server.expectHandshake(secret: "f".repeated(64)) { peer in
             _ = try await peer.receiveFrame() // hello
-            try await peer.sendFrame(["v": 1, "type": "ready"])
+            try await peer.sendFrame(["v": 2, "type": "ready"])
             for (index, path) in badPaths.enumerated() {
                 try await peer.sendFrame([
-                    "v": 1, "type": "request", "rid": "r\(index)", "viewerId": "v",
+                    "v": 2, "type": "request", "rid": "r\(index)", "viewerId": "v",
                     "method": "POST", "path": path, "timeoutMs": 3000
                 ])
             }
@@ -268,6 +269,13 @@ final class CloudflareRelayClientTests: XCTestCase {
         await relay.stop()
     }
 
+    @MainActor
+    private func grant(_ host: HostController, _ viewerId: String) -> CloudflareViewerLease {
+        let lease = CloudflareViewerLease(expiresAt: Date().timeIntervalSince1970 * 1000 + 60_000, ttlMs: 60_000)
+        XCTAssertTrue(host.media.installCloudLease(viewerId: viewerId, lease: lease))
+        return lease
+    }
+
     // MARK: - Deterministic no-GUA failure
 
     @MainActor
@@ -277,9 +285,10 @@ final class CloudflareRelayClientTests: XCTestCase {
         // live network, and no media session may be created.
         let host = isolatedHost()
         host.cloudflareIPv6Provider = { [] }
+        let lease = grant(host, "viewer-A")
         let request = CloudflareRelayRequest(
             rid: "r9", viewerId: "viewer-A", method: "POST", path: "/api/offer",
-            body: ["sdp": CloudSampleSDP.text, "displayID": "main", "fps": 30, "audio": false]
+            body: ["sdp": CloudSampleSDP.text, "displayID": "main", "fps": 30, "audio": false], lease: lease
         )
         let response = await CloudflareRelayRouter.handle(request, host: host)
         XCTAssertEqual(response.status, 503)
@@ -307,9 +316,10 @@ final class CloudflareRelayClientTests: XCTestCase {
             "audio": false,
             "showCursor": false
         ]
+        let leaseA = grant(host, "viewer-A")
         let createA = CloudflareRelayRequest(
             rid: "r-create", viewerId: "viewer-A", method: "POST",
-            path: "/api/offer", body: payload
+            path: "/api/offer", body: payload, lease: leaseA
         )
         let responseA = await CloudflareRelayRouter.handle(createA, host: host)
         XCTAssertEqual(responseA.status, 200)
@@ -336,7 +346,7 @@ final class CloudflareRelayClientTests: XCTestCase {
         XCTAssertNoThrow(try host.authorizeSessionAccess(reqA, sessionID: sessionID))
         let deleted = await CloudflareRelayRouter.handle(CloudflareRelayRequest(
             rid: "owner-delete", viewerId: "viewer-A", method: "DELETE",
-            path: "/api/sessions/\(sessionID)", body: nil), host: host)
+            path: "/api/sessions/\(sessionID)", body: nil, lease: leaseA), host: host)
         XCTAssertEqual(deleted.status, 200)
         XCTAssertEqual(host.media.sessionCount, 0)
         await host.waitForCancelledDisplayRestore()
@@ -357,7 +367,7 @@ final class CloudflareRelayClientTests: XCTestCase {
                 "fps": 60, "audio": false, "showCursor": false
             ]
             return await CloudflareRelayRouter.handle(
-                CloudflareRelayRequest(rid: "r-\(viewer)", viewerId: viewer, method: "POST", path: "/api/offer", body: payload),
+                CloudflareRelayRequest(rid: "r-\(viewer)", viewerId: viewer, method: "POST", path: "/api/offer", body: payload, lease: grant(host, viewer)),
                 host: host
             )
         }
@@ -408,9 +418,9 @@ final class CloudflareRelayClientTests: XCTestCase {
         )
         let serving = try await server.expectHandshake(secret: "a".repeated(64)) { peer in
             _ = try await peer.receiveFrame() // hello
-            try await peer.sendFrame(["v": 1, "type": "ready"])
+            try await peer.sendFrame(["v": 2, "type": "ready"])
             try await peer.sendFrame([
-                "v": 1, "type": "request", "rid": "slow", "viewerId": "v",
+                "v": 2, "type": "request", "rid": "slow", "viewerId": "v",
                 "method": "POST", "path": "/api/offer", "timeoutMs": 300
             ])
             let response = try await peer.receiveFrame(timeoutMs: 10_000)
@@ -454,9 +464,9 @@ final class CloudflareRelayClientTests: XCTestCase {
         )
         let serving = try await server.expectHandshake(secret: "b".repeated(64)) { peer in
             _ = try await peer.receiveFrame() // hello
-            try await peer.sendFrame(["v": 1, "type": "ready"])
+            try await peer.sendFrame(["v": 2, "type": "ready"])
             try await peer.sendFrame([
-                "v": 1, "type": "request", "rid": "stuck", "viewerId": "v",
+                "v": 2, "type": "request", "rid": "stuck", "viewerId": "v",
                 "method": "POST", "path": "/api/offer", "timeoutMs": 30_000
             ])
             await handlerStarted.wait()
@@ -482,9 +492,9 @@ final class CloudflareRelayClientTests: XCTestCase {
         }, statusProvider: { [:] })
         let serving = try await server.expectHandshake(secret: "a".repeated(64)) { peer in
             _ = try await peer.receiveFrame()
-            try await peer.sendFrame(["v": 1, "type": "ready"])
+            try await peer.sendFrame(["v": 2, "type": "ready"])
             for index in 0..<9 {
-                try await peer.sendFrame(["v": 1, "type": "request", "rid": "cap-\(index)",
+                try await peer.sendFrame(["v": 2, "type": "request", "rid": "cap-\(index)",
                     "viewerId": "v", "method": "POST", "path": "/api/offer", "timeoutMs": 30_000])
             }
             let busy = try await peer.receiveFrame(matching: "error")
@@ -526,8 +536,8 @@ final class CloudflareRelayClientTests: XCTestCase {
         }, statusProvider: { [:] })
         let first = try await server.expectHandshake(secret: "a".repeated(64)) { peer in
             _ = try await peer.receiveFrame()
-            try await peer.sendFrame(["v": 1, "type": "ready"])
-            try await peer.sendFrame(["v": 1, "type": "request", "rid": "reused", "viewerId": "v",
+            try await peer.sendFrame(["v": 2, "type": "ready"])
+            try await peer.sendFrame(["v": 2, "type": "request", "rid": "reused", "viewerId": "v",
                 "method": "POST", "path": "/api/offer", "timeoutMs": 30_000, "body": ["old": true]])
             await oldPeerGate.wait()
         }
@@ -539,8 +549,8 @@ final class CloudflareRelayClientTests: XCTestCase {
         try await first.value
         let second = try await server.expectHandshake(secret: "a".repeated(64)) { peer in
             _ = try await peer.receiveFrame()
-            try await peer.sendFrame(["v": 1, "type": "ready"])
-            try await peer.sendFrame(["v": 1, "type": "request", "rid": "reused", "viewerId": "v",
+            try await peer.sendFrame(["v": 2, "type": "ready"])
+            try await peer.sendFrame(["v": 2, "type": "request", "rid": "reused", "viewerId": "v",
                 "method": "POST", "path": "/api/offer", "timeoutMs": 30_000])
             let response = try await peer.receiveFrame(matching: "response")
             XCTAssertEqual(response["rid"] as? String, "reused")
@@ -877,6 +887,10 @@ final class WSSPeer: @unchecked Sendable {
     }
 
     func sendFrame(_ dict: [String: Any]) async throws {
+        if dict["type"] as? String == "request", let viewerId = dict["viewerId"] as? String {
+            try await sendFrame(["v": 2, "type": "viewer-lease", "viewerId": viewerId,
+                "expiresAt": Date().timeIntervalSince1970 * 1000 + 60_000, "ttlMs": 60_000])
+        }
         let payload = try JSONSerialization.data(withJSONObject: dict)
         var frame: [UInt8] = []
         frame.append(0x81) // FIN + text

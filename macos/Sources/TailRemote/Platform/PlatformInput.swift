@@ -100,6 +100,11 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     private let textFocus = TextFocusProbe()
     private let stopLock = NSLock()
     private var _stopped = false
+    var cloudLease: CloudflareViewerLease? {
+        get { stopLock.withLock { _cloudLease } }
+        set { stopLock.withLock { _cloudLease = newValue } }
+    }
+    private var _cloudLease: CloudflareViewerLease?
     var stopped: Bool {
         get { stopLock.withLock { _stopped } }
         set { stopLock.withLock { _stopped = newValue } }
@@ -178,6 +183,14 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
         }
     }
 
+    func stopAndDrain() {
+        stopped = true
+        Self.perform {
+            textFocus.cancel()
+            releaseHeldOnQueue()
+        }
+    }
+
     func releaseHeld() {
         Self.perform { releaseHeldOnQueue() }
     }
@@ -219,7 +232,7 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
 
     func handle(_ bytes: UnsafeRawBufferPointer) {
         Self.perform {
-            guard !stopped else { return }
+            guard !stopped, cloudLease?.isValid != false else { return }
             let frame = BinaryInputFrame.decode(bytes)
             if let frame, case .key(_, _, _, "HangulMode") = frame {
                 handleBinary(frame)
@@ -257,7 +270,7 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
 
     func handleDirect(_ data: Data) {
         Self.perform {
-            guard !stopped, let frame = BinaryInputFrame.decode(data) else { return }
+            guard !stopped, cloudLease?.isValid != false, let frame = BinaryInputFrame.decode(data) else { return }
             handleBinary(frame)
         }
     }

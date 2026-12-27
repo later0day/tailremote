@@ -1,6 +1,6 @@
 // TailRemote Cloudflare Direct relay Worker — signaling & auth only.
 //
-// Contract: docs/CLOUDFLARE-DIRECT.md §3/§4/§5 (v1). Media (WebRTC) never
+// Contract: docs/CLOUDFLARE-DIRECT.md §3/§4/§5 (WSS v2). Media (WebRTC) never
 // flows through this Worker; it only relays pairing/auth/whitelisted APIs
 // and SDP signaling between the browser viewer and the Mac host's single
 // outbound WSS connection.

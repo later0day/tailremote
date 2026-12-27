@@ -68,6 +68,11 @@ final class TailRTCSession: @unchecked Sendable {
         set { stateLock.withLock { $0.inputSession = newValue } }
     }
 
+    var cloudLease: CloudflareViewerLease? {
+        get { stateLock.withLock { $0.cloudLease } }
+        set { stateLock.withLock { $0.cloudLease = newValue } }
+    }
+
     var rtc: OpaquePointer?
     private var callbackBox: TailRTCCallbackBox?
     private var callbackBoxPtr: Unmanaged<TailRTCCallbackBox>?
@@ -107,6 +112,7 @@ final class TailRTCSession: @unchecked Sendable {
 
     struct SessionState: @unchecked Sendable {
         var lastInputActivityNs: UInt64 = 0
+        var cloudLease: CloudflareViewerLease?
         var inputSession: PlatformInputSession?
         var onFrameDropped: (() -> Void)?
         var onKeyframeRequest: (() -> Void)?
@@ -634,7 +640,7 @@ final class TailRTCSession: @unchecked Sendable {
     @MainActor
     @discardableResult
     func sendDataChannelText(_ text: String) -> Bool {
-        guard !closed, let activeRTC = rtc else { return false }
+        guard !closed, cloudLease?.isValid != false, let activeRTC = rtc else { return false }
         let utf8 = Array(text.utf8)
         if utf8.isEmpty {
             return tailrtc_send_datachannel(activeRTC, "", 0) == 0
@@ -649,7 +655,7 @@ final class TailRTCSession: @unchecked Sendable {
     @MainActor
     @discardableResult
     func sendDataChannelBinary(_ data: Data) -> Bool {
-        guard !closed, let activeRTC = rtc else { return false }
+        guard !closed, cloudLease?.isValid != false, let activeRTC = rtc else { return false }
         if data.isEmpty {
             return tailrtc_send_datachannel_binary(activeRTC, nil, 0) == 0
         }

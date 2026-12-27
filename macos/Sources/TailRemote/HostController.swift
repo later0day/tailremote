@@ -469,7 +469,21 @@ final class HostController {
             statusProvider: statusProvider,
             onDisconnect: { [weak self] in
                 guard let self else { return }
-                await MainActor.run { self.media.endCloudViewers() }
+                await MainActor.run {
+                    if self.cloudflareRevision == revision { self.media.endCloudViewers() }
+                }
+            },
+            onViewerLease: { [weak self] viewerId, lease in
+                guard let self else { return false }
+                return await MainActor.run {
+                    self.cloudflareRevision == revision && self.media.installCloudLease(viewerId: viewerId, lease: lease)
+                }
+            },
+            onViewerRevoke: { [weak self] viewerId in
+                guard let self else { return false }
+                return await MainActor.run {
+                    self.cloudflareRevision == revision && self.media.revokeCloudViewer(viewerId)
+                }
             }
         )
         cloudflareRelay = relay
@@ -477,6 +491,7 @@ final class HostController {
     }
 
     private func stopCloudflareRelay() async {
+        media.endCloudViewers()
         let relay = cloudflareRelay
         cloudflareRelay = nil
         cloudflareError = nil

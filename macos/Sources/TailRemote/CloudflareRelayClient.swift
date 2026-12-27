@@ -54,6 +54,12 @@ actor CloudflareRelayClient {
     private let handler: RequestHandler
     private let statusProvider: StatusProvider
     private let onDisconnect: @Sendable () async -> Void
+    private let onViewerLease: @Sendable (String, CloudflareViewerLease) async -> Bool
+    private let onViewerRevoke: @Sendable (String) async -> Bool
+    private var viewerLeases: [String: CloudflareViewerLease] = [:]
+    private var leaseTimers: [String: Task<Void, Never>] = [:]
+    private var revokedViewers: Set<String> = []
+    private var requestViewers: [String: String] = [:]
 
     private var socket: URLSessionWebSocketTask?
     private var runTask: Task<Void, Never>?
@@ -75,7 +81,9 @@ actor CloudflareRelayClient {
         handler: @escaping RequestHandler,
         statusProvider: @escaping StatusProvider,
         session: URLSession = .shared,
-        onDisconnect: @escaping @Sendable () async -> Void = {}
+        onDisconnect: @escaping @Sendable () async -> Void = {},
+        onViewerLease: @escaping @Sendable (String, CloudflareViewerLease) async -> Bool,
+        onViewerRevoke: @escaping @Sendable (String) async -> Bool
     ) {
         self.config = config
         self.secret = secret
@@ -83,6 +91,8 @@ actor CloudflareRelayClient {
         self.statusProvider = statusProvider
         self.session = session
         self.onDisconnect = onDisconnect
+        self.onViewerLease = onViewerLease
+        self.onViewerRevoke = onViewerRevoke
     }
 
     // MARK: - Lifecycle
@@ -102,6 +112,7 @@ actor CloudflareRelayClient {
     /// Stops immediately: cancels the socket, the loop, heartbeats, and all
     /// in-flight request handlers. No reconnect is scheduled.
     func stop() async {
+        invalidateViewerLeases()
         generation &+= 1
         stopped = true
         runTask?.cancel()
@@ -144,6 +155,7 @@ actor CloudflareRelayClient {
                 state = ConnectionState(phase: .backingOff, lastError: message)
             }
             // Exit paths all cancel in-flight work for the dead connection.
+            invalidateViewerLeases()
             await cancelInFlight(for: gen)
             guard !stopped, gen == generation else { return }
             socket?.cancel(with: .goingAway, reason: nil)
@@ -355,7 +367,43 @@ actor CloudflareRelayClient {
             break
         case .error(let rid, let code, _):
             if let rid, code == "timeout" { inFlight[rid]?.cancel() }
-        case .request(let rid, _, _, _, _, _):
+        case .viewerLease(let viewerId, let expiresAt, let ttlMs):
+            guard gen == generation, !stopped, !revokedViewers.contains(viewerId),
+                  viewerLeases[viewerId] != nil || viewerLeases.count < 2 else {
+                task.cancel(with: .policyViolation, reason: nil)
+                return
+            }
+            let lease = viewerLeases[viewerId] ?? CloudflareViewerLease(expiresAt: expiresAt, ttlMs: ttlMs)
+            lease.renew(expiresAt: expiresAt, ttlMs: ttlMs)
+            viewerLeases[viewerId] = lease
+            guard lease.isValid, await onViewerLease(viewerId, lease), gen == generation, !stopped else {
+                lease.revoke()
+                _ = await onViewerRevoke(viewerId)
+                task.cancel(with: .policyViolation, reason: nil)
+                return
+            }
+            leaseTimers[viewerId]?.cancel()
+            leaseTimers[viewerId] = Task { [weak self] in
+                do { try await Task.sleep(nanoseconds: UInt64(lease.remaining * 1_000_000_000)) }
+                catch { return }
+                await self?.expireViewer(viewerId, lease: lease, gen: gen)
+            }
+        case .revoke(let id, let viewerId):
+            let confirmed = await revokeViewer(viewerId)
+            guard confirmed, gen == generation, !stopped, revokedViewers.count <= 256 else {
+                task.cancel(with: .policyViolation, reason: nil)
+                return
+            }
+            if let text = try? CloudflareRelayFrame.revoked(revocationId: id, viewerId: viewerId).encoded() {
+                do { try await task.send(.string(text)) }
+                catch { task.cancel(with: .goingAway, reason: nil) }
+            }
+        case .request(let rid, let viewerId, _, _, _, _):
+            guard let lease = viewerLeases[viewerId], lease.isValid, !revokedViewers.contains(viewerId) else {
+                if let text = try? CloudflareRelayFrame.response(rid: rid, status: 401,
+                    body: ["error": "Viewer authorization expired."]).encoded() { try? await task.send(.string(text)) }
+                return
+            }
             guard gen == generation, !stopped else { return }
             guard inFlight[rid] == nil, inFlight.count < Self.maxInFlight else {
                 if let text = try? CloudflareRelayFrame.error(
@@ -377,8 +425,9 @@ actor CloudflareRelayClient {
                 work.cancel()
                 return
             }
+            requestViewers[rid] = viewerId
             inFlight[rid] = work
-        case .hello, .status, .response:
+        case .hello, .status, .response, .revoked:
             break // cannot arrive from the Worker; decode already rejects
         }
     }
@@ -401,7 +450,8 @@ actor CloudflareRelayClient {
     ) async {
         defer { removeInFlight(rid, gen: gen) }
         guard case .request(_, let viewerId, let method, let path, let body, _) = frame else { return }
-        let request = CloudflareRelayRequest(rid: rid, viewerId: viewerId, method: method, path: path, body: body)
+        guard let lease = viewerLeases[viewerId], lease.isValid, !Task.isCancelled else { return }
+        let request = CloudflareRelayRequest(rid: rid, viewerId: viewerId, method: method, path: path, body: body, lease: lease)
         let response: CloudflareRelayResponse
         do {
             response = try await withTimeoutThrowing(
@@ -419,7 +469,8 @@ actor CloudflareRelayClient {
         }
         // Epoch fence: a stale connection's task must not answer on the
         // new connection or delete a new rid's entry.
-        guard gen == generation, !stopped, socket != nil else { return }
+        guard gen == generation, !stopped, socket != nil, !Task.isCancelled,
+              lease.isValid, viewerLeases[viewerId] === lease else { return }
         let responseFrame = CloudflareRelayFrame.response(
             rid: rid,
             status: response.status,
@@ -436,6 +487,7 @@ actor CloudflareRelayClient {
     private func removeInFlight(_ rid: String, gen: UInt64) {
         guard gen == generation, inFlight[rid] != nil else { return }
         inFlight[rid] = nil
+        requestViewers[rid] = nil
     }
 
     /// Cancels in-flight handlers for the given (dead) connection epoch.
@@ -446,7 +498,36 @@ actor CloudflareRelayClient {
         // Epoch check keeps a restarted connection's table intact.
         if gen == generation {
             inFlight.removeAll()
+            requestViewers.removeAll()
         }
+    }
+
+    private func invalidateViewerLeases() {
+        for lease in viewerLeases.values { lease.revoke() }
+        for timer in leaseTimers.values { timer.cancel() }
+        viewerLeases.removeAll()
+        leaseTimers.removeAll()
+        revokedViewers.removeAll()
+        requestViewers.removeAll()
+    }
+
+    private func revokeViewer(_ viewerId: String) async -> Bool {
+        revokedViewers.insert(viewerId)
+        if revokedViewers.count > 256 { socket?.cancel(with: .policyViolation, reason: nil) }
+        viewerLeases.removeValue(forKey: viewerId)?.revoke()
+        leaseTimers.removeValue(forKey: viewerId)?.cancel()
+        for rid in requestViewers.keys.filter({ requestViewers[$0] == viewerId }) {
+            inFlight.removeValue(forKey: rid)?.cancel()
+            requestViewers[rid] = nil
+        }
+        return await onViewerRevoke(viewerId)
+    }
+
+    private func expireViewer(_ viewerId: String, lease: CloudflareViewerLease, gen: UInt64) async {
+        guard gen == generation, viewerLeases[viewerId] === lease, !lease.isValid else { return }
+        _ = await revokeViewer(viewerId)
+        // The expired identity is tombstoned for this connection. Other
+        // viewers keep their own independent leases and media sessions.
     }
 
     /// Maps transport errors to a compact, user-safe description. Never

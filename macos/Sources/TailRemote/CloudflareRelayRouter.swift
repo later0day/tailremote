@@ -9,13 +9,15 @@ struct CloudflareRelayRequest: Sendable {
     let path: String
     // Freeze JSON at the actor boundary. Foundation dictionaries never
     // cross actors with potentially shared mutable objects inside Any.
+    let lease: CloudflareViewerLease?
     let bodyData: Data
     var body: [String: Any]? {
         (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
     }
 
     /// Request-body bytes for the host controller (empty when absent).
-    init(rid: String, viewerId: String, method: String, path: String, body: [String: Any]?) {
+    init(rid: String, viewerId: String, method: String, path: String, body: [String: Any]?, lease: CloudflareViewerLease? = nil) {
+        self.lease = lease
         self.rid = rid
         self.viewerId = viewerId
         self.method = method
@@ -83,6 +85,9 @@ enum CloudflareRelayRouter {
                 error: "This endpoint is not available over the Cloudflare relay."
             )
         }
+        guard let lease = relay.lease, lease.isValid, host.media.hasCloudLease(viewerId: relay.viewerId, lease: lease) else {
+            return CloudflareRelayResponse(status: 401, error: "Viewer authorization expired.")
+        }
         let request = HostRequest(
             method: relay.method,
             path: relay.path,
@@ -96,6 +101,10 @@ enum CloudflareRelayRouter {
             cloudViewer: relay.viewerId
         )
         let response = await host.handle(request)
+        guard lease.isValid, !Task.isCancelled else {
+            host.media.revokeCloudViewer(relay.viewerId)
+            return CloudflareRelayResponse(status: 401, error: "Viewer authorization expired.")
+        }
         if (200..<300).contains(response.status) {
             let bodyObject = (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any]
             return CloudflareRelayResponse(status: response.status, body: bodyObject)

@@ -1,4 +1,4 @@
-# Cloudflare 直连模式（Cloudflare Direct）— v1
+# Cloudflare 直连模式（Cloudflare Direct）— 功能 v1 / WSS v2
 
 状态：**本地实现与验证，尚未部署**。本文档是 Worker、Mac 出站客户端与网页共用的接口合同。
 目标：在外面只用浏览器远控本机 Mac；无需安装登录 Tailscale；**不用 TURN、不做媒体中继/SFU**。保留现有 Tailscale/LAN 模式，新模式默认关闭。
@@ -45,24 +45,36 @@
 
 ## 4. 帧协议（JSON 文本帧，双向）
 
-所有帧为 UTF-8 JSON。公共字段 `v`（协议版本，固定 `1`）、`type`；`rid` 仅请求-响应配对帧携带（无 rid 的帧可省略该字段，**不写 null**）。
+所有帧为 UTF-8 JSON。公共字段 `v`（协议版本，固定 `2`）、`type`；`rid` 仅请求-响应配对帧携带（无 rid 的帧可省略该字段，**不写 null**）。
 
 | 帧 | 方向 | 形状 |
 |---|---|---|
-| hello | Mac→Worker | `{"v":1,"type":"hello","status":{…白名单快照…}}`（连接/重连成功后发送） |
-| ready | Worker→Mac | `{"v":1,"type":"ready"}`（校验 hello 后回，host 标记在线） |
-| status | Mac→Worker | `{"v":1,"type":"status","status":{…同白名单快照…}}`（连接时与周期/变更推送） |
-| request | Worker→Mac | `{"v":1,"type":"request","rid":"<uuid>","viewerId":"<opaque会话id>","method":"GET\|POST\|DELETE","path":"<原生API路径>","body":<JSON对象,可选>,"timeoutMs":<毫秒>}` |
-| response | Mac→Worker | `{"v":1,"type":"response","rid":"<同request>","status":<HTTP整数>,"body":<JSON对象,可选>}` |
-| ping / pong | 双向 | `{"v":1,"type":"ping","t":<epoch-ms>}` / `{"v":1,"type":"pong","t":<epoch-ms>}` |
-| error | 双向 | `{"v":1,"type":"error","rid":"…(可选)","code":"<短码>","message":"<已脱敏>"}` |
+| hello | Mac→Worker | `{"v":2,"type":"hello","status":{…白名单快照…}}`（连接/重连成功后发送） |
+| ready | Worker→Mac | `{"v":2,"type":"ready"}`（校验 hello 后回，host 标记在线） |
+| status | Mac→Worker | `{"v":2,"type":"status","status":{…同白名单快照…}}`（连接时与周期/变更推送） |
+| request | Worker→Mac | `{"v":2,"type":"request","rid":"<uuid>","viewerId":"<opaque会话id>","method":"GET\|POST\|DELETE","path":"<原生API路径>","body":<JSON对象,可选>,"timeoutMs":<毫秒>}` |
+| viewer-lease | Worker→Mac | `{"v":2,"type":"viewer-lease","viewerId":"<id>","expiresAt":<绝对 epoch-ms>,"ttlMs":<1..60000>}`；request 前及约 20s 周期更新，截止时间不晚于 Cookie 到期 |
+| revoke | Worker→Mac | `{"v":2,"type":"revoke","revocationId":"<uuid>","viewerId":"<id>"}` |
+| revoked | Mac→Worker | `{"v":2,"type":"revoked","revocationId":"<同 revoke>","viewerId":"<同 revoke>"}`；清理完成后才回 |
+| response | Mac→Worker | `{"v":2,"type":"response","rid":"<同request>","status":<HTTP整数>,"body":<JSON对象,可选>}` |
+| ping / pong | 双向 | `{"v":2,"type":"ping","t":<epoch-ms>}` / `{"v":2,"type":"pong","t":<epoch-ms>}` |
+| error | 双向 | `{"v":2,"type":"error","rid":"…(可选)","code":"<短码>","message":"<已脱敏>"}` |
 
 规则：
 - 帧上限 **256 KiB**；超限视为协议错误，Mac 断开重连，Worker 关闭连接。
 - 在途请求（已收到 request 未回 response）最多 **8** 个/host；超限 Worker 回浏览器 429 或排队，Mac 端同样拒绝并回 `error` 帧 `code:"busy"`。
 - 超时：普通请求 **10s**，`/api/offer` **30s**（Worker 端 HTTP 超时；Mac 端遵守帧内较短的 `timeoutMs`，普通请求上限 10s、offer 上限 30s，超时回 504 response）。未知 `rid` 的迟到 response 由 Worker 丢弃（幂等）。
-- 未知 `type` 或 `v != 1` → `error` 帧并断开。
+- 未知 `type` 或 `v != 2` → `error` 帧并断开。
 - Worker 下发的 `path` 限定白名单（§5）；白名单外一律不转发（Worker 拒绝在先；Mac 端适配层也独立校验，双保险）。
+
+### 4.1 撤销、租约和异步边界
+
+- WSS v2 不兼容 v1；Worker 拒绝旧版本 hello，旧 Mac 不能上线；旧持久化 Cookie 会话缺少 revision 时撤销并拒绝。LAN/Tailscale 协议不变。socket 附件记录协议版本、host epoch、ready、lastSeen，DO 重建保持同一代次。
+- logout、Cookie TTL 到期、登录挤出首先删除原 Cookie 会话并取消该 viewer 的 pending；再发送 revoke。Mac 先使该 viewer 租约失效、取消其在途、关闭真实媒体/UDP/音频 transport、排空并释放输入，再回匹配的 revoked。正常撤销只清理该 viewer。
+- Worker 最多等待确认 5s；缺失、错误或失败确认均 fail closed，断 host 并撤销其余 Cookie。logout/挤出不能确认时返回 503 `revocation-unconfirmed`，不能把消息已发送或 Cookie 已删当作媒体已停。
+- Mac 同时保有最长 60s 的短租约，截止时间为 Worker 下发的绝对时间与接收时的单调时钟期限中较早者；不能晚于 Cookie TTL。租约过期或撤销后不可原地恢复。视频/音频发送和输入队列独立检查租约，即使清理 Task 调度延迟，也不得继续投递新的媒体/输入；已经发送或播放缓冲的数据无法追回。真实 transport 由到期 Task 收尾。
+- 因此不能承诺断网瞬间停控：正常撤销等 Mac 确认；通知丢失时，在本机可信时钟正常的前提下，以最后有效短租约的截止时间为界（单次最多 60s），而非 30 分钟 Cookie TTL。OS 调度、已有传输/播放缓冲不是硬实时保证。手动关闭云模式或退出 App 会主动结束所有 cloud transport。
+- 每个 HTTP 中继绑定原 token、不可变 session revision、原 host socket/epoch。续期/读 body/收响应/写绑定等异步边界后重验；被撤销或跨 host 代次的请求返回 401，不转发、不绑定、不返回 SDP。原生路由持有同一租约对象，在协商前、准备 capture 和协商后重验，迟到或不合作的协商不得复活会话。
 
 ## 5. Worker HTTP API（浏览器侧端点）
 
@@ -73,7 +85,7 @@
 | `/` | GET | 公开 | 静态网页（A 复用/适配现有 web/ 前端） |
 | `/api/relay/config` | GET | 公开 | 模式检测：`{"mode":"cloudflare"}` 等描述字段；**不含任何秘密** |
 | `/api/relay/login` | POST | `VIEWER_SECRET`（body `{password}`） | 建立会话 Cookie；失败限流 5 次/60s |
-| `/api/relay/logout` | POST | 会话 | 注销 |
+| `/api/relay/logout` | POST | 会话 | 撤销 Cookie、媒体和输入，Mac 确认后 200；无法确认返回 503，仍已撤销 Cookie |
 | `/api/relay/host-status` | GET | 会话 | 返回 hello/status 快照白名单字段 + `hostOnline` |
 | `/api/relay/offer` | POST | 会话 | 中继 offer：body 为现有 `/api/offer` 请求体（`session.js` 构造的对象），转成 request 帧 `/api/offer`；请求体上限 256 KiB |
 | `/api/relay/sessions/<id>/<action>` | POST | 会话 | action 仅 `audio` / `stream` / `display`（与现有 `handleSessionPost` 一致） |
@@ -138,7 +150,7 @@ bun run test
 bun run dry-run --outdir /tmp/tailremote-worker-bundle
 ```
 
-`wrangler.toml` 使用 SQLite Durable Object 迁移、`ASSETS` 绑定、`run_worker_first = true`。首页与 `/display/<id>` 深链显示同一网页；不存在的资源和其它未知路径保持 404，所有 `/api/*` 先经过 Worker，不能被 SPA fallback 吞掉。中文登录与失败提示包含在静态 i18n 资源内，Cloud 模式从同源加载语言包。
+`wrangler.toml` 使用 SQLite Durable Object 迁移、`ASSETS` 绑定、`run_worker_first = true`，并关闭版本预览 URL（`preview_urls = false`），避免旧版本仍可通过独立 URL 访问。首页与 `/display/<id>` 深链显示同一网页；不存在的资源和其它未知路径保持 404，所有 `/api/*` 先经过 Worker，不能被 SPA fallback 吞掉。中文登录与失败提示包含在静态 i18n 资源内，Cloud 模式从同源加载语言包。
 
 Mac 与浏览器的集成测试：
 
@@ -156,7 +168,7 @@ Chrome/Chromium 必须可用，非标准安装位置可通过 `CHROME` 指定。
 
 单独查看隔离的登录页可在仓库根目录运行 `node workers/test/serve.mjs`，它仅监听 loopback 并使用公开的测试凭据，**不能作为生产配置**。该进程不连接 Cloudflare 账号。
 
-生产准备（本轮未执行）：管理员使用安全的密码管理工具分别产生、保存两个不同的高熵秘密，再通过 Wrangler 的安全输入通道设置 Worker `HOST_SECRET`/`VIEWER_SECRET`。不要把秘密放进参数、URL、终端输出或 shell 历史。检查 Worker 域名/TLS、DO 迁移、assets 与可选 `STUN_URLS`（逗号分隔，拒绝 TURN），部署另行决定。Mac 运行：
+生产准备（部署记录与当前状态见验收文档）：管理员使用安全的密码管理工具分别产生、保存两个不同的高熵秘密，再通过 Wrangler 的安全输入通道设置 Worker `HOST_SECRET`/`VIEWER_SECRET`。不要把秘密放进参数、URL、终端输出或 shell 历史。检查 Worker 域名/TLS、DO 迁移、assets 与可选 `STUN_URLS`（逗号分隔，拒绝 TURN），仅在安全复核与本地回归通过后部署；Mac 运行：
 
 ```sh
 tailremote cloudflare on --worker https://<your-worker>.workers.dev

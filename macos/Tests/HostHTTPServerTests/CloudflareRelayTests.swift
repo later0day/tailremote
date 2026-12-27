@@ -1,4 +1,5 @@
 import Darwin
+import CoreGraphics
 import Foundation
 import XCTest
 @testable import TailRemote
@@ -21,6 +22,61 @@ final class CloudflareRelayTests: XCTestCase {
     }
 
     // MARK: - Worker URL normalization
+
+    func testV2LeaseAndRevocationFramesAreStrictAndDirectional() throws {
+        let lease = CloudflareRelayFrame.viewerLease(viewerId: "viewer-A", expiresAt: 12345, ttlMs: 100)
+        XCTAssertEqual(try roundTrip(lease), lease)
+        let revoke = CloudflareRelayFrame.revoke(revocationId: "revoke-1", viewerId: "viewer-A")
+        XCTAssertEqual(try roundTrip(revoke), revoke)
+        let ack = CloudflareRelayFrame.revoked(revocationId: "revoke-1", viewerId: "viewer-A")
+        XCTAssertEqual(try encodedJSON(ack)["type"] as? String, "revoked")
+        XCTAssertThrowsError(try roundTrip(ack), "Mac must not accept an upstream acknowledgement")
+        let invalid: [[String: Any]] = [
+            ["v": 1, "type": "ready"],
+            ["v": 2, "type": "revoke", "viewerId": "v"],
+            ["v": 2, "type": "revoke", "viewerId": "../v", "revocationId": "r"],
+            ["v": 2, "type": "viewer-lease", "viewerId": "v", "expiresAt": 12345, "ttlMs": 0],
+            ["v": 2, "type": "viewer-lease", "viewerId": "v", "expiresAt": 12345, "ttlMs": 60001],
+            ["v": 2, "type": "viewer-lease", "viewerId": "v", "expiresAt": true, "ttlMs": 100]
+        ]
+        for frame in invalid {
+            XCTAssertThrowsError(try CloudflareRelayFrame.decode(JSONSerialization.data(withJSONObject: frame)))
+        }
+    }
+
+    func testExpiredOrRevokedLeaseCannotBeRenewed() {
+        let future = Date().timeIntervalSince1970 * 1000 + 60_000
+        let expired = CloudflareViewerLease(expiresAt: 1, ttlMs: 60_000)
+        XCTAssertFalse(expired.isValid)
+        expired.renew(expiresAt: future, ttlMs: 60_000)
+        XCTAssertFalse(expired.isValid)
+        let revoked = CloudflareViewerLease(expiresAt: future, ttlMs: 60_000)
+        XCTAssertTrue(revoked.isValid)
+        revoked.revoke()
+        revoked.renew(expiresAt: future, ttlMs: 60_000)
+        XCTAssertFalse(revoked.isValid)
+    }
+
+    @MainActor
+    func testInputQueueIndependentlyRejectsExpiredOrRevokedAuthority() {
+        var posted = 0
+        let input = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 100, height: 100)) { _ in posted += 1 }
+        let frame = Data([0x01, 0, 0, 128, 0, 128, 0, 0, 0, 0])
+        let lease = CloudflareViewerLease(expiresAt: Date().timeIntervalSince1970 * 1000 + 60_000, ttlMs: 60_000)
+        input.cloudLease = lease
+        input.handleDirect(frame)
+        XCTAssertGreaterThan(posted, 0, "the real input decoder delivered to the injected event sink")
+        let before = posted
+        lease.revoke()
+        input.handleDirect(frame)
+        input.handle(frame)
+        XCTAssertEqual(posted, before)
+        input.cloudLease = CloudflareViewerLease(expiresAt: 1, ttlMs: 60_000)
+        input.handleDirect(frame)
+        XCTAssertEqual(posted, before, "expiry protects input without waiting for a MainActor cleanup task")
+        input.stopAndDrain()
+        XCTAssertTrue(input.stopped)
+    }
 
     func testWorkerURLDerivesWSSForHTTPS() {
         let config = CloudflareRelayConfig(enabled: true, workerURL: "https://tr.example.workers.dev")
@@ -165,21 +221,21 @@ final class CloudflareRelayTests: XCTestCase {
         expectFailure("not json", "garbage")
         expectFailure("[]", "array")
         expectFailure(#"{"type":"ready"}"#, "missing version")
-        expectFailure(#"{"v":2,"type":"ready"}"#, "wrong version")
-        expectFailure(#"{"v":1}"#, "missing type")
-        expectFailure(#"{"v":1,"type":"nope"}"#, "unknown type")
-        expectFailure(#"{"v":1,"type":"request"}"#, "missing request fields")
-        expectFailure(#"{"v":1,"type":"request","rid":"","viewerId":"v","method":"POST","path":"/api/offer","timeoutMs":100}"#, "empty rid")
-        expectFailure(#"{"v":1,"type":"request","rid":"r","viewerId":"","method":"POST","path":"/api/offer","timeoutMs":100}"#, "empty viewerId")
-        expectFailure(#"{"v":1,"type":"request","rid":"r","viewerId":"v","method":"PATCH","path":"/api/offer","timeoutMs":100}"#, "bad method")
-        expectFailure(#"{"v":1,"type":"request","rid":"r","viewerId":"v","method":"POST","path":"/api/offer","timeoutMs":0}"#, "zero timeout")
-        expectFailure(#"{"v":1,"type":"request","rid":"r","viewerId":"v","method":"POST","path":"/api/offer","timeoutMs":120000}"#, "timeout over cap")
-        expectFailure(#"{"v":1,"type":"error"}"#, "missing error code")
+        expectFailure(#"{"v":3,"type":"ready"}"#, "wrong version")
+        expectFailure(#"{"v":2}"#, "missing type")
+        expectFailure(#"{"v":2,"type":"nope"}"#, "unknown type")
+        expectFailure(#"{"v":2,"type":"request"}"#, "missing request fields")
+        expectFailure(#"{"v":2,"type":"request","rid":"","viewerId":"v","method":"POST","path":"/api/offer","timeoutMs":100}"#, "empty rid")
+        expectFailure(#"{"v":2,"type":"request","rid":"r","viewerId":"","method":"POST","path":"/api/offer","timeoutMs":100}"#, "empty viewerId")
+        expectFailure(#"{"v":2,"type":"request","rid":"r","viewerId":"v","method":"PATCH","path":"/api/offer","timeoutMs":100}"#, "bad method")
+        expectFailure(#"{"v":2,"type":"request","rid":"r","viewerId":"v","method":"POST","path":"/api/offer","timeoutMs":0}"#, "zero timeout")
+        expectFailure(#"{"v":2,"type":"request","rid":"r","viewerId":"v","method":"POST","path":"/api/offer","timeoutMs":120000}"#, "timeout over cap")
+        expectFailure(#"{"v":2,"type":"error"}"#, "missing error code")
         // Upstream-only frames may not arrive from the worker.
-        expectFailure(#"{"v":1,"type":"hello","status":{}}"#, "hello from worker")
-        expectFailure(#"{"v":1,"type":"response","rid":"r","status":200}"#, "response from worker")
+        expectFailure(#"{"v":2,"type":"hello","status":{}}"#, "hello from worker")
+        expectFailure(#"{"v":2,"type":"response","rid":"r","status":200}"#, "response from worker")
         // Frame size limit.
-        let huge = #"{"v":1,"type":"error","code":"x","message":""# + String(repeating: "a", count: 300_000) + #""}"#
+        let huge = #"{"v":2,"type":"error","code":"x","message":""# + String(repeating: "a", count: 300_000) + #""}"#
         XCTAssertThrowsError(try CloudflareRelayFrame.decode(Data(huge.utf8)), "oversized frame")
     }
 

@@ -606,7 +606,7 @@ extension TailRTCSession {
 
         let nowNs = DispatchTime.now().uptimeNanoseconds
         let sentOK: Bool = packetizeLock.withLock {
-            guard let activeRTC = self.packetizeRTC else { return false }
+            guard self.cloudLease?.isValid != false, let activeRTC = self.packetizeRTC else { return false }
             var frame = tailrtc_video_frame_t()
             frame.codec = sampleIsHEVC ? TAILRTC_CODEC_H265 : TAILRTC_CODEC_H264
             frame.len = totalLen

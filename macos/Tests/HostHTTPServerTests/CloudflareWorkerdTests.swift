@@ -49,7 +49,8 @@ final class CloudflareWorkerdTests: XCTestCase {
                 "displays": [],
                 "codecs": ["H264"], "viewing": false,
                 "direct": ["token": "must-never-reach-viewer"]] },
-            session: http)
+            session: http,
+            onViewerLease: { _, _ in true }, onViewerRevoke: { _ in true })
         addTeardownBlock { await relay.stop() }
         await relay.start()
         try await eventually("Swift client did not receive ready") {
@@ -117,7 +118,7 @@ final class CloudflareWorkerdTests: XCTestCase {
         try await eventually("Disconnect request was not dispatched") { await handler.slowStarted == 2 }
         await relay.stop()
         let disconnected = try await pending
-        XCTAssertTrue([502, 503].contains(disconnected.0))
+        XCTAssertTrue([401, 502, 503].contains(disconnected.0))
         try await eventually("Disconnect did not revoke the viewer cookie") {
             try await request("api/relay/host-status", cookie: cookie).0 == 401
         }

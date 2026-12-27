@@ -32,6 +32,8 @@ import {
   HEARTBEAT_INTERVAL_MS,
   HEARTBEAT_DEADLINE_MS,
   VIEWER_SESSION_TTL_MS,
+  VIEWER_LEASE_MS,
+  REVOCATION_TIMEOUT_MS,
   VIEWER_SESSION_RENEW_MS,
   MAX_VIEWER_SESSIONS,
   LOGIN_WINDOW_MS,
@@ -63,6 +65,8 @@ export class RelayState extends DurableObject {
     // sockets tagged 'host' (attachWebSocket tags, not a wildcard — the
     // contract review item). The attachment records { role: 'host' }.
     this.hostWs = null;
+    this.hostEpoch = null;
+    this.revocations = new Map();
     this.hostReady = false;
     this.hostLastSeen = Date.now();
     for (const ws of this.ctx.getWebSockets(HOST_TAG)) {
@@ -70,8 +74,9 @@ export class RelayState extends DurableObject {
       try {
         attachment = ws.deserializeAttachment();
       } catch { /* not ours */ }
-      if (attachment?.role === 'host' && attachment.active === true) {
+      if (attachment?.role === 'host' && attachment.active === true && attachment.protocol === PROTOCOL_VERSION && typeof attachment.epoch === 'string') {
         this.hostWs = ws;
+        this.hostEpoch = attachment.epoch;
         this.hostReady = attachment.ready === true;
         this.hostLastSeen = attachment.lastSeen;
         break;
@@ -135,15 +140,15 @@ export class RelayState extends DurableObject {
         jsonResponse(this.hostStatusSnapshot(session.viewerId)));
     }
     if (url.pathname === '/api/relay/offer') {
-      return this.requireSession(request, (session) =>
-        this.handleRelay(request, session, OFFER_TIMEOUT_MS));
+      return this.requireSession(request, (session, context) =>
+        this.handleRelay(request, session, OFFER_TIMEOUT_MS, undefined, context));
     }
     if (url.pathname.startsWith('/api/relay/sessions/')) {
       const native = '/api/sessions' + url.pathname.slice('/api/relay/sessions'.length);
       if (!isRelayablePath(native)) return jsonError('Not found.', 404);
       if (request.method === 'POST' || request.method === 'DELETE') {
-        return this.requireSession(request, (session) =>
-          this.handleRelay(request, session, DEFAULT_TIMEOUT_MS, native));
+        return this.requireSession(request, (session, context) =>
+          this.handleRelay(request, session, DEFAULT_TIMEOUT_MS, native, context));
       }
       return jsonError('Method not allowed.', 405);
     }
@@ -168,6 +173,7 @@ export class RelayState extends DurableObject {
     // the new state.
     if (this.hostWs && this.hostWs !== ws) this.dropHost(this.hostWs);
     this.hostWs = ws;
+    this.hostEpoch = crypto.randomUUID();
     this.hostReady = false; // until a valid hello arrives on this socket
     this.hostLastSeen = Date.now();
     this.ctx.acceptWebSocket(ws, [HOST_TAG]);
@@ -177,7 +183,7 @@ export class RelayState extends DurableObject {
 
   saveHostAttachment() {
     this.hostWs?.serializeAttachment({
-      role: 'host', active: true, ready: this.hostReady, lastSeen: this.hostLastSeen,
+      role: 'host', active: true, protocol: PROTOCOL_VERSION, epoch: this.hostEpoch, ready: this.hostReady, lastSeen: this.hostLastSeen,
     });
   }
 
@@ -189,9 +195,11 @@ export class RelayState extends DurableObject {
     });
     if (this.hostWs === ws) {
       this.hostWs = null;
+      this.hostEpoch = null;
       this.hostReady = false;
     }
     try { ws.close(1000, 'host disconnected'); } catch { /* already closed */ }
+    this.failRevocations(ws);
     if (revokeViewers) this.ctx.waitUntil(this.revokeViewerSessions());
   }
 
@@ -236,9 +244,24 @@ export class RelayState extends DurableObject {
         await this.ctx.storage.put(STORE_KEY_STATUS, this.hostStatus);
         return;
       }
+      case 'revoked': {
+        const entry = this.revocations.get(obj.revocationId);
+        if (!entry || entry.ws !== ws || entry.epoch !== this.hostEpoch || entry.viewerId !== obj.viewerId) {
+          this.dropHost(ws);
+          return;
+        }
+        clearTimeout(entry.timer);
+        this.revocations.delete(obj.revocationId);
+        entry.resolve(true);
+        return;
+      }
       case 'response': {
         const entry = this.pending.get(obj.rid);
         if (!entry || entry.ws !== ws) return; // unknown or stale rid
+        if (!this.isActive(entry.context)) {
+          this.failPending(obj.rid, 401, 'Viewer authorization expired.');
+          return;
+        }
         clearTimeout(entry.timer);
         this.pending.delete(obj.rid);
         entry.resolve({
@@ -306,6 +329,7 @@ export class RelayState extends DurableObject {
     const token = randomToken(32);
     this.sessions[token] = {
       viewerId,
+      revision: crypto.randomUUID(),
       ip: clientIP,
       createdAt: now,
       expiresAt: now + VIEWER_SESSION_TTL_MS,
@@ -316,7 +340,11 @@ export class RelayState extends DurableObject {
       .sort((a, b) => this.sessions[a].createdAt - this.sessions[b].createdAt);
     while (tokens.length > MAX_VIEWER_SESSIONS) {
       const evict = tokens.shift();
-      delete this.sessions[evict];
+      if (!await this.revokeSession(evict)) {
+        delete this.sessions[token];
+        await this.ctx.storage.put(STORE_KEY_SESSIONS, this.sessions);
+        return jsonError('Host revocation was not confirmed. Reconnect and try again.', 503, 'revocation-unconfirmed');
+      }
     }
     await this.ctx.storage.put(STORE_KEY_SESSIONS, this.sessions);
     return jsonResponse({ viewerId }, 200, {
@@ -354,11 +382,8 @@ export class RelayState extends DurableObject {
     catch (err) { return jsonError(err.message, err.status || 400); }
     const token = sessionTokenFrom(request);
     if (!token) return jsonResponse({ ok: true });
-    if (this.sessions[token]) {
-      delete this.sessions[token];
-      await this.ctx.storage.put(STORE_KEY_SESSIONS, this.sessions);
-    }
-    return jsonResponse({ ok: true }, 200, {
+    const confirmed = await this.revokeSession(token);
+    return jsonResponse(confirmed ? { ok: true } : { error: 'Host revocation was not confirmed.', code: 'revocation-unconfirmed' }, confirmed ? 200 : 503, {
       'Set-Cookie': `${COOKIE_NAME}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0`,
     });
   }
@@ -369,11 +394,11 @@ export class RelayState extends DurableObject {
     const session = this.sessions[token];
     if (!session) return jsonError('Authentication required.', 401, 'authRequired');
     const now = Date.now();
-    if (session.expiresAt <= now) {
-      delete this.sessions[token];
-      await this.ctx.storage.put(STORE_KEY_SESSIONS, this.sessions);
+    if (typeof session.revision !== 'string' || session.expiresAt <= now) {
+      await this.revokeSession(token);
       return jsonError('Session expired.', 401, 'authRequired');
     }
+    const context = { token, session, revision: session.revision, ws: this.hostWs, epoch: this.hostEpoch };
     // Renew both the server-side expiry and the browser cookie together.
     let renew = false;
     if (session.expiresAt - now < VIEWER_SESSION_RENEW_MS) {
@@ -381,7 +406,9 @@ export class RelayState extends DurableObject {
       await this.ctx.storage.put(STORE_KEY_SESSIONS, this.sessions);
       renew = true;
     }
-    const response = await handler(session);
+    if (!this.isActive(context, false)) return jsonError('Authentication required.', 401, 'authRequired');
+    if (this.isActive(context)) this.sendLease(session, context.ws);
+    const response = await handler(session, context);
     if (renew && this.sessions[token] === session) {
       response.headers.set('Set-Cookie', `${COOKIE_NAME}=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${Math.floor(VIEWER_SESSION_TTL_MS / 1000)}`);
     }
@@ -389,10 +416,11 @@ export class RelayState extends DurableObject {
   }
 
   // Relay a whitelisted request to the host over its WSS uplink.
-  async handleRelay(request, session, timeoutMs, nativePathOverride) {
+  async handleRelay(request, session, timeoutMs, nativePathOverride, context) {
     if (!this.hostReady || !this.hostWs) {
       return jsonError('Host is not connected.', 503, 'host-offline');
     }
+    if (!this.isActive(context)) return jsonError('Authentication required.', 401, 'authRequired');
     if (this.pending.size >= MAX_IN_FLIGHT) {
       return jsonError('Too many requests in flight.', 429, 'busy');
     }
@@ -403,6 +431,7 @@ export class RelayState extends DurableObject {
       if (err.status) return jsonError(err.message, err.status);
       return jsonError('Invalid JSON body.', 400);
     }
+    if (!this.isActive(context)) return jsonError('Authentication required.', 401, 'authRequired');
     const url = new URL(request.url);
     let path = nativePathOverride || url.pathname.replace(/^\/api\/relay(?=\/api\/|$)/, '');
     if (path === '/api/relay/offer') path = '/api/offer';
@@ -434,15 +463,18 @@ export class RelayState extends DurableObject {
     if (!this.hostWs || !this.hostReady) return jsonError('Host is not connected.', 503, 'host-offline');
     if (this.pending.size >= MAX_IN_FLIGHT) return jsonError('Too many requests in flight.', 429, 'busy');
 
-    const ws = this.hostWs;
+    if (!this.isActive(context)) return jsonError('Authentication required.', 401, 'authRequired');
+    const ws = context.ws;
+    this.sendLease(session, ws);
     const result = await new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(rid);
         resolve({ status: 504, body: { error: 'Timed out waiting for host.', code: 'host-timeout' } });
       }, timeoutMs);
-      this.pending.set(rid, { resolve, timer, ws });
+      this.pending.set(rid, { resolve, timer, ws, viewerId: session.viewerId, context });
       this.send(ws, frame);
     });
+    if (!this.isActive(context)) return jsonError('Authentication required.', 401, 'authRequired');
     if (result.status === 504 && ws === this.hostWs) {
       this.send(ws, { v: PROTOCOL_VERSION, type: 'error', rid, code: 'timeout', message: 'Viewer request timed out.' });
     }
@@ -459,11 +491,62 @@ export class RelayState extends DurableObject {
     if (result.status === 502 && !this.hostWs) {
       return jsonError('Host is not connected.', 503, 'host-offline');
     }
+    if (!this.isActive(context)) return jsonError('Authentication required.', 401, 'authRequired');
     // 204/304 responses must not carry a body.
     if (result.status === 204 || result.status === 304) {
       return new Response(null, { status: result.status, headers: { 'Cache-Control': 'no-store' } });
     }
     return jsonResponse(result.body ?? {}, result.status);
+  }
+
+  isActive(context, requireHost = true) {
+    return !!context && this.sessions[context.token] === context.session &&
+      context.session.revision === context.revision && context.session.expiresAt > Date.now() &&
+      (!requireHost || (this.hostReady && context.ws === this.hostWs && context.epoch === this.hostEpoch));
+  }
+
+  sendLease(session, ws = this.hostWs) {
+    const now = Date.now();
+    const ttlMs = Math.min(VIEWER_LEASE_MS, Math.floor(session.expiresAt - now));
+    if (ws && ws === this.hostWs && this.hostReady && ttlMs > 0) {
+      this.send(ws, { v: PROTOCOL_VERSION, type: 'viewer-lease', viewerId: session.viewerId,
+        expiresAt: now + ttlMs, ttlMs });
+    }
+  }
+
+  async revokeSession(token) {
+    const session = this.sessions[token];
+    if (!session) return true;
+    const ws = this.hostWs, epoch = this.hostEpoch;
+    // Invalidate immediately, before any storage/network await.
+    delete this.sessions[token];
+    for (const [rid, entry] of this.pending) {
+      if (entry.viewerId === session.viewerId) this.failPending(rid, 401, 'Viewer authorization revoked.');
+    }
+    await this.ctx.storage.put(STORE_KEY_SESSIONS, this.sessions);
+    if (!ws || !this.hostReady || ws !== this.hostWs || epoch !== this.hostEpoch) return false;
+    // A new host cannot acknowledge cleanup of the old host's P2P media.
+    if (this.revocations.size >= MAX_VIEWER_SESSIONS) { this.dropHost(ws); return false; }
+    const id = crypto.randomUUID();
+    const confirmed = await new Promise(resolve => {
+      const timer = setTimeout(() => {
+        this.revocations.delete(id);
+        resolve(false);
+      }, REVOCATION_TIMEOUT_MS);
+      this.revocations.set(id, { viewerId: session.viewerId, ws, epoch, resolve, timer });
+      this.send(ws, { v: PROTOCOL_VERSION, type: 'revoke', revocationId: id, viewerId: session.viewerId });
+    });
+    if (!confirmed && ws === this.hostWs) this.dropHost(ws);
+    return confirmed;
+  }
+
+  failRevocations(ws) {
+    for (const [id, entry] of this.revocations) {
+      if (entry.ws !== ws) continue;
+      clearTimeout(entry.timer);
+      this.revocations.delete(id);
+      entry.resolve(false);
+    }
   }
 
   ownsMediaSession(session, sessionId) {
@@ -508,7 +591,8 @@ export class RelayState extends DurableObject {
       this.dropHost(ws);
       return;
     }
-    if ((['hello', 'status'].includes(obj.type) && !isObject(obj.status)) ||
+    if ((obj.type === 'revoked' && (typeof obj.revocationId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(obj.revocationId) || typeof obj.viewerId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(obj.viewerId))) ||
+        (['hello', 'status'].includes(obj.type) && !isObject(obj.status)) ||
         (['ping', 'pong'].includes(obj.type) && !Number.isFinite(obj.t)) ||
         (obj.type === 'response' && (typeof obj.rid !== 'string' ||
           !Number.isInteger(obj.status) || obj.status < 200 || obj.status > 599 ||
@@ -527,7 +611,9 @@ export class RelayState extends DurableObject {
         if (entry.ws === ws) this.failPending(rid, 502, 'Host disconnected.');
       });
       this.hostWs = null;
+      this.hostEpoch = null;
       this.hostReady = false;
+      this.failRevocations(ws);
       // Contract §4.1: host down → viewer sessions revoked (see
       // revokeViewerSessions). Media sessions die with the host; viewers
       // re-authenticate when the host returns.
@@ -546,7 +632,7 @@ export class RelayState extends DurableObject {
     if (!entry) return;
     clearTimeout(entry.timer);
     this.pending.delete(rid);
-    entry.resolve({ status, body: { error: message, code: 'host-disconnected' } });
+    entry.resolve({ status, body: { error: message, code: status === 401 ? 'authRequired' : 'host-disconnected' } });
   }
 
   send(ws, obj) {
@@ -566,9 +652,13 @@ export class RelayState extends DurableObject {
     }
     let changed = false;
     for (const token of Object.keys(this.sessions)) {
-      if (this.sessions[token].expiresAt <= now) {
-        delete this.sessions[token];
+      const session = this.sessions[token];
+      if (!session) continue;
+      if (session.expiresAt <= now) {
+        await this.revokeSession(token);
         changed = true;
+      } else {
+        this.sendLease(session);
       }
     }
     for (const ip of Object.keys(this.loginFailures)) {
