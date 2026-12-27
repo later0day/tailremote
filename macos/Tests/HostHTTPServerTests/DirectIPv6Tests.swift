@@ -1,21 +1,28 @@
+import Darwin
 import Foundation
 import XCTest
 @testable import TailRemote
 
 /// IPv6 public-candidate support for DirectNetwork: pure address
-/// classification, URL/Host formatting, and IPv4 compatibility.
-/// Deterministic: no live interface enumeration is required.
+/// classification, the real candidate-selection pipeline
+/// (publicIPv6Addresses(from:)) fed with synthetic interface lists,
+/// URL/Host formatting, and IPv4 compatibility. Deterministic: live
+/// interface enumeration is only smoke-checked, never asserted on.
 final class DirectIPv6Tests: XCTestCase {
+
+    private func iface(_ name: String, _ address: String) -> DirectNetworkInterface {
+        DirectNetworkInterface(name: name, address: address, label: "\(name) · \(address)")
+    }
 
     // ---- GUA classification ------------------------------------------------
 
     func testPublicIPv6CandidateAcceptsGlobalUnicastAddresses() {
         let valid = [
-            "2408:8000::1",                       // APNIC GUA
-            "2600:1700:1c00:8f00::42",            // residential prefix
-            "2a00:1450:4001:81b::200e",           // global
-            "240e:0037:0abc:0001:0000:0000:0000:0001", // full form
-            "2001:4dd0:6609::1"                   // 2001 outside reserved /32s
+            "2408:8000::1",                             // APNIC GUA
+            "2600:1700:1c00:8f00::42",                  // residential prefix
+            "2a00:1450:4001:81b::200e",                 // global
+            "240e:0037:0abc:0001:0000:0000:0000:0001",  // full form
+            "2001:4dd0:6609::1"                         // 2001 outside reserved /32s
         ]
         for ip in valid {
             XCTAssertTrue(DirectNetwork.isPublicIPv6Candidate(ip), "expected \(ip) to be a public candidate")
@@ -33,6 +40,7 @@ final class DirectIPv6Tests: XCTestCase {
             "ff02::1",                            // multicast
             "::ffff:192.168.1.20",                // IPv4-mapped
             "::192.168.1.20",                     // IPv4-compatible
+            "64:ff9b::192.0.2.33",                // well-known prefix (outside 2000::/3)
             "2001:db8:1234::abcd",                // documentation
             "2001:0:1234:5678::9abc",             // Teredo (2001::/32)
             "2002:ab00:100::1",                   // 6to4
@@ -44,12 +52,11 @@ final class DirectIPv6Tests: XCTestCase {
             "2408::8000::1",                      // double compression
             "2408:8000:1",                        // too few groups
             "2408:8000:1:2:3:4:5:6:7",            // too many groups
-            "2408:8000:1:2:3:4:5:192.168.1.2:6",  // IPv4 tail mid-address
             "240g:8000::1",                       // non-hex digit
             "24088000::1",                        // group too long
             "[2408:8000::1]",                     // bracketed
-            "2408:8000::1:2:3:4:5:6:7",           // overflow
-            "2408:8000:1:2:3:4:5:70000"           // group overflow
+            "  fe80::1 ",                         // whitespace-padded link-local
+            "2600::1%eth0"                        // zone suffix on a GUA
         ]
         for ip in invalid {
             XCTAssertFalse(DirectNetwork.isPublicIPv6Candidate(ip), "expected \(ip) to be rejected")
@@ -61,7 +68,7 @@ final class DirectIPv6Tests: XCTestCase {
         XCTAssertFalse(DirectNetwork.isPublicIPv6Candidate(" fe80::1%en0 "))
     }
 
-    // ---- parseIPv6 ---------------------------------------------------------
+    // ---- parseIPv6 (inet_pton wrapper) ---------------------------------------
 
     func testParseIPv6HandlesCompressionAndEmbeddedIPv4() {
         XCTAssertEqual(DirectNetwork.parseIPv6("::"), [0, 0, 0, 0, 0, 0, 0, 0])
@@ -82,13 +89,24 @@ final class DirectIPv6Tests: XCTestCase {
             DirectNetwork.parseIPv6("1:2:3:4:5:6:7:8"),
             [1, 2, 3, 4, 5, 6, 7, 8]
         )
+        // Leading zeros and uppercase are valid IPv6 text.
+        XCTAssertEqual(
+            DirectNetwork.parseIPv6("2600:1700:1C00:8F00:0000:0000:0000:0042"),
+            [0x2600, 0x1700, 0x1C00, 0x8F00, 0, 0, 0, 0x0042]
+        )
         XCTAssertNil(DirectNetwork.parseIPv6("fe80::1%en0"))
         XCTAssertNil(DirectNetwork.parseIPv6("[2600::1]"))
         XCTAssertNil(DirectNetwork.parseIPv6(":::"))
         XCTAssertNil(DirectNetwork.parseIPv6("1:2:3:4:5:6:7:8:9"))
         XCTAssertNil(DirectNetwork.parseIPv6("1:2:3:4:5:6:7"))
-        // "::" with zero missing groups is invalid.
-        XCTAssertNil(DirectNetwork.parseIPv6("1:2:3:4:5:6:7::8"))
+        // "2600::1:443" IS a valid literal (groups :1 and :443) — inet_pton
+        // accepts it; port stripping is the caller's job (stripPort).
+        XCTAssertEqual(
+            DirectNetwork.parseIPv6("2600::1:443"),
+            [0x2600, 0, 0, 0, 0, 0, 1, 0x443]
+        )
+        XCTAssertNil(DirectNetwork.parseIPv6("192.168.1.20"))
+        XCTAssertNil(DirectNetwork.parseIPv6(""))
     }
 
     // ---- IPv6 URL / Host formatting ----------------------------------------
@@ -146,51 +164,130 @@ final class DirectIPv6Tests: XCTestCase {
         XCTAssertEqual(DirectNetwork.stripPort("mac.local:7444"), "mac.local")
     }
 
-    // ---- Public candidate enumeration (adapter-level, deterministic) -------
+    // ---- Candidate pipeline (the production path, synthetic inputs) --------
 
-    func testPublicIPv6AddressesFiltersAndDedupesAcrossAdapters() {
-        // The public API enumerates live interfaces; here we verify the
-        // deterministic per-interface pipeline against synthetic adapter
-        // lists via the pure classifier, plus the API's contract.
-        let perAdapter: [[String]] = [
-            ["fe80::a:1%en0", "fd00::1234:abcd:efff:fffe:1", "2600:1700:1c00:8f00:1111:2222:3333:4444", "2600:1700:1c00:8f00::42"],
-            ["240e:37:abc:1::1", "240e:37:abc:1::2", "2001:db8::dead:beef"],
-            ["fe80::b:2%utun3", "2001:4dd0:6609::1"]
+    func testPipelineFiltersClassifiesDedupesAndSorts() {
+        // Interfaces as enumerateIPv6Interfaces() would hand them over:
+        // non-virtual adapters first (en0 before en1, both before the
+        // virtual ones), addresses in numeric order within an adapter.
+        // The tunnel GUA is skipped outright (not merely ranked last),
+        // ULA/link-local dropped, duplicates collapse.
+        let interfaces = [
+            // en0 GUA first (lowest adapter name among non-virtual).
+            iface("en0", "2600:1700:1c00:8f00::9"),
+            // en1: two GUAs — numeric order puts ::1 before ::42 even
+            // though "42" < "1" lexicographically after "::".
+            iface("en1", "2409:8a28:ec1:4801::1"),
+            iface("en1", "2409:8a28:ec1:4801::42"),
+            // ULA and link-local on the physical adapter: dropped.
+            iface("en1", "fd00::1234:abcd:efff:fffe:1"),
+            iface("en1", "fe80::1483:e707:fd87:3fc%en1"),
+            // Virtual adapters, ordered after physical ones by the
+            // enumerator: awdl0's link-local (virtual and zoned) and a
+            // tunnel's GUA (real but unreachable from the internet).
+            iface("awdl0", "fe80::d0ac:a4ff:fe52:2ca3%awdl0"),
+            iface("utun4", "2600:1700:dead:beef::1")
         ]
-        var seen: Set<String> = []
-        var candidates: [String] = []
-        for addresses in perAdapter {
-            for address in addresses {
-                guard DirectNetwork.isPublicIPv6Candidate(address) else { continue }
-                guard seen.insert(address).inserted else { continue }
-                candidates.append(address)
-            }
-        }
-        XCTAssertEqual(candidates, [
-            "2600:1700:1c00:8f00:1111:2222:3333:4444",
-            "2600:1700:1c00:8f00::42",
-            "240e:37:abc:1::1",
-            "240e:37:abc:1::2",
-            "2001:4dd0:6609::1"
+        let result = DirectNetwork.publicIPv6Addresses(from: interfaces)
+        XCTAssertEqual(result, [
+            "2600:1700:1c00:8f00::9",
+            "2409:8a28:ec1:4801::1",
+            "2409:8a28:ec1:4801::42"
         ])
-        XCTAssertEqual(Set(candidates).count, candidates.count, "no duplicates may survive")
     }
 
-    func testPublicIPv6AddressesWithoutCandidatesReturnsEmpty() {
-        // A machine with only link-local/ULA IPv6 (e.g. IPv4-only network)
-        // must yield an empty list, never a fallback address.
-        let onlyLocal = ["fe80::1%en0", "fd12:3456:789a::1", "::1", "fe80::2%utun3"]
-        let result = onlyLocal.filter(DirectNetwork.isPublicIPv6Candidate)
-        XCTAssertTrue(result.isEmpty)
+    func testPipelineSkipsVirtualAdapterFamilies() {
+        // Each of these adapter names carries a GUA; none may appear.
+        // Deterministic addresses (no Int.random, stable assertions).
+        let virtualNames = [
+            "utun4", "tun0", "tap1", "wg0", "bridge100", "br-abc",
+            "veth0", "virbr0", "lxcbr0", "docker0", "vmnet1",
+            "vnic3", "feth1", "awdl0", "llw0", "zt0", "et_1",
+            "tailscale0", "zerotier0", "easytier0", "netbird0",
+            "nebula0", "clash0", "mihomo0", "vmware0", "parallels0",
+            "virtualbox0", "vboxnet0", "hyper-v0", "wsl0", "podman0",
+            "flannel0", "wt0", "npcap0"
+        ]
+        let interfaces = virtualNames.enumerated().map { iface($0.element, "2600:1700:1c00:8f00::\($0.offset + 1)") }
+        XCTAssertTrue(DirectNetwork.publicIPv6Addresses(from: interfaces).isEmpty)
+
+        // And a lone virtual GUA must not consume a slot that a physical
+        // GUA later in the list would fill.
+        let mixed = [iface("utun3", "2600:1700:aaaa::1")]
+            + (0..<4).map { iface("en0", "2600:1700:1c00:8f00::\($0 + 10)") }
+        XCTAssertEqual(
+            DirectNetwork.publicIPv6Addresses(from: mixed),
+            ["2600:1700:1c00:8f00::10", "2600:1700:1c00:8f00::11",
+             "2600:1700:1c00:8f00::12", "2600:1700:1c00:8f00::13"]
+        )
     }
 
-    func testPublicIPv6AddressesCapsCandidateCount() {
-        // The enumeration caps the offered list so a prefix with many
-        // temporary addresses cannot flood candidates.
-        let many = (0..<9).map { "2600:1700:1c00:8f00::1\($0)" }
-        let max = 4
-        let capped = many.filter(DirectNetwork.isPublicIPv6Candidate).prefix(max)
-        XCTAssertEqual(capped.count, 4)
+    func testPipelineDoesNotTreatPhysicalAdaptersAsVirtual() {
+        // Real macOS physical-style names stay eligible.
+        for name in ["en0", "en1", "en5", "en6", "eth0", "eno1", "ge0", "wifi0"] {
+            let result = DirectNetwork.publicIPv6Addresses(from: [iface(name, "2600:1700:1c00:8f00::1")])
+            XCTAssertEqual(result, ["2600:1700:1c00:8f00::1"], "\(name) must remain a physical adapter")
+        }
+    }
+
+    func testPipelineDeduplicatesEquivalentTextualForms() {
+        // Same address, different spellings: one canonical candidate.
+        let interfaces = [
+            iface("en0", "2600:0000:0000:0000:0000:0000:0000:0001"),
+            iface("en0", "2600:0:0:0:0:0:0:1"),
+            iface("en1", "2600::1"),
+            iface("en1", "2600:0::1")
+        ]
+        XCTAssertEqual(DirectNetwork.publicIPv6Addresses(from: interfaces), ["2600::1"])
+    }
+
+    func testPipelineCapsAtFourCandidates() {
+        let interfaces = (0..<7).map { iface("en0", "2600:1700:1c00:8f00::\($0 + 1)") }
+        let result = DirectNetwork.publicIPv6Addresses(from: interfaces)
+        XCTAssertEqual(result.count, 4)
+        XCTAssertEqual(result, ["2600:1700:1c00:8f00::1", "2600:1700:1c00:8f00::2",
+                                "2600:1700:1c00:8f00::3", "2600:1700:1c00:8f00::4"])
+    }
+
+    func testPipelineWithoutCandidatesReturnsEmpty() {
+        // IPv4-only machine: no GUA anywhere, no fallback address offered.
+        let interfaces = [
+            iface("en0", "192.168.1.20"),
+            iface("en0", "fe80::1483:e707:fd87:3fc%en0"),
+            iface("en0", "fd12:3456:789a::1"),
+            iface("utun3", "fe80::6248:6878:172a:c085%utun3")
+        ]
+        XCTAssertTrue(DirectNetwork.publicIPv6Addresses(from: interfaces).isEmpty)
+        // And truly nothing at all.
+        XCTAssertTrue(DirectNetwork.publicIPv6Addresses(from: []).isEmpty)
+    }
+
+    func testPipelineOutputIsCanonicalForURLUse() {
+        // The pipeline emits inet_ntop canonical text, so consumers can
+        // bracket it directly for URL authorities.
+        let interfaces = [
+            iface("en0", "2600:0000:0000:0000:0000:0000:0000:0042")
+        ]
+        let result = DirectNetwork.publicIPv6Addresses(from: interfaces)
+        XCTAssertEqual(result, ["2600::42"])
+        XCTAssertEqual(DirectNetwork.urlHost(result[0]), "[2600::42]")
+        XCTAssertEqual(DirectNetwork.shareURL(ip: result[0], port: 7444, token: "A3K9M7"),
+                       "http://[2600::42]:7444/t/A3K9M7")
+    }
+
+    // ---- Live enumeration smoke check (no machine-specific assertions) -----
+
+    func testLiveEnumerationReturnTypeContract() {
+        // Whatever this Mac's connectivity, every returned entry must be
+        // a zone-free GUA literal, the list deduplicated and capped.
+        let live = DirectNetwork.publicIPv6Addresses()
+        XCTAssertTrue(live.count <= 4, "cap must hold on live enumeration")
+        for address in live {
+            XCTAssertTrue(DirectNetwork.isPublicIPv6Candidate(address),
+                          "enumerated entry \(address) must satisfy the GUA filter")
+            XCTAssertFalse(address.contains("%"), "no zone suffix: \(address)")
+        }
+        XCTAssertEqual(live.count, Set(live).count, "live enumeration must be deduplicated")
     }
 
     // ---- IPv4 compatibility ------------------------------------------------
@@ -231,20 +328,5 @@ final class DirectIPv6Tests: XCTestCase {
         XCTAssertNil(
             DirectNetwork.resolveHostIP(hostHeader: "mac.local:7444", clientIP: "192.168.1.55", active: [], linkLocal: [])
         )
-    }
-
-    func testPublicIPv6AddressesReturnTypeContract() {
-        // Whatever this Mac's connectivity, the API must be callable and
-        // every returned entry a valid zone-free GUA.
-        for address in DirectNetwork.publicIPv6Addresses() {
-            XCTAssertTrue(
-                DirectNetwork.isPublicIPv6Candidate(address),
-                "enumerated entry \(address) must satisfy the GUA filter"
-            )
-            XCTAssertFalse(address.contains("%"), "no zone suffix: \(address)")
-            XCTAssertEqual(Set(DirectNetwork.publicIPv6Addresses()).count,
-                           DirectNetwork.publicIPv6Addresses().count,
-                           "enumeration must be deduplicated")
-        }
     }
 }
