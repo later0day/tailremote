@@ -1,4 +1,5 @@
 import { localizeError, localizeUnexpectedResponse, t } from './i18n.js';
+import { cloudMode, relayPath } from './cloud.js';
 
 const CLIENT_ID_KEY = 'tailremote.clientId';
 const CLIENT_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
@@ -72,10 +73,27 @@ export async function api(path, method = 'GET', body, { signal } = {}) {
     window.__trInitialStatus = null;
     return initial;
   }
+  // In Cloudflare Direct mode, whitelisted native endpoints are served by
+  // the relay Worker; paths with no relay equivalent fail locally so the
+  // caller can hide that feature instead of hitting an unsupported host
+  // endpoint. Resolved once (config probe is cached by cloud.js). Relay
+  // native endpoints (config/login/logout) pass through unchanged.
+  const cloud = await cloudMode();
+  if (cloud?.error) throw new Error(t('cloud.invalidConfig'));
+  if (cloud && !cloud.error) {
+    const relay = relayPath(path);
+    if (relay === null) {
+      const error = new Error(t('cloud.unsupported'));
+      error.status = 501;
+      error.code = 'cloud-unsupported';
+      throw error;
+    }
+    path = relay;
+  }
   let response;
   let text;
   try {
-    if (method === 'GET' && path === '/api/status' && body === undefined && window.__trStatusFetch) {
+    if (method === 'GET' && relayPath(path) === '/api/relay/host-status' && body === undefined && window.__trStatusFetch) {
       const prefetched = window.__trStatusFetch;
       window.__trStatusFetch = null;
       response = await prefetched;
@@ -112,7 +130,7 @@ export async function api(path, method = 'GET', body, { signal } = {}) {
     const error = new Error(localizeError(rawError, data.code, response.status));
     error.status = response.status;
     error.code = data.code;
-    error.authRequired = Boolean(data.authRequired);
+    error.authRequired = Boolean(data.authRequired || response.status === 401);
     error.detail = rawError || `HTTP ${response.status}`;
     throw error;
   }

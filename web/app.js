@@ -1,4 +1,5 @@
 import { api, readStorage, writeStorage } from './api.js';
+import { isCloudMode } from './cloud.js';
 import { setAudioOffer } from './codec.js';
 import { resolveOfferMaxSize, sameOfferMaxSize, viewerMatchTarget } from './display-mode.js';
 import { installDisplaySwitcher } from './display-switcher.js';
@@ -309,6 +310,40 @@ function startViewer() {
     $('addVirtualButton').hidden = status.virtualDisplays === false;
   }
 
+  // Cloudflare Direct mode: normalize the relay host-status snapshot into
+  // the host shape the viewer consumes. Field whitelist per contract §5 —
+  // the relay already strips everything else; unknown fields stay absent,
+  // never fabricated. hostOnline reflects the WSS signaling uplink only:
+  // it does NOT mean media (WebRTC) is reachable.
+  function cloudStatusToHost(status) {
+    return {
+      name: status.name || 'Mac',
+      platform: status.platform || 'macos',
+      deviceId: status.deviceId,
+      displays: Array.isArray(status.displays) ? status.displays : [],
+      codecs: Array.isArray(status.codecs) ? status.codecs : [],
+      viewing: Boolean(status.viewing),
+      sessionLocked: Boolean(status.sessionLocked),
+      lastSessionError: status.lastSessionError,
+      update: null,
+    };
+  }
+
+  let cloudUi = false;
+  // In cloud mode, hide local-management features that have no relay
+  // equivalent (virtual displays, display mode management, updates,
+  // clipboard sync panels that hit unsupported endpoints).
+  function applyCloudUi(enabled) {
+    if (cloudUi === enabled) return;
+    cloudUi = enabled;
+    document.body.classList.toggle('cloud-mode', enabled);
+    if (enabled) {
+      $('addVirtualButton').hidden = true;
+      $('updateButton').hidden = true;
+      $('displayMoreButton').hidden = true;
+    }
+  }
+
   async function load() {
     const generation = beginSelection();
     panels?.closePanel();
@@ -318,20 +353,39 @@ function startViewer() {
     displaySwitcher?.refresh();
     prefs = null;
     session.setSuppressAutoReconnect(true);
+    const cloud = await isCloudMode();
     try {
+      // Cloudflare Direct mode: /api/status maps to the relay's
+      // host-status snapshot. It must not be mistaken for media
+      // reachability — hostOnline only means the WSS uplink is alive.
       const status = await api('/api/status');
       if (!isSelectionCurrent(generation)) return;
-      host = status;
-      if (overlay.completedUpdateVersion && status.update?.current !== overlay.completedUpdateVersion) {
-        overlay.clearCompletedUpdateVersion();
-      }
-      overlay.receiveHostUpdate(host.update);
-      if (overlay.hostUpdating) return;
-      if (host.sessionLocked) { overlay.showLocked(); return; }
-      if (host.sameDevice) {
-        overlay.showConnection(t('conn.sameDevice'), true);
-        $('reconnect').hidden = true;
-        return;
+      host = cloud ? cloudStatusToHost(status) : status;
+      if (cloud) {
+        applyCloudUi(true);
+        if (!status.hostOnline) {
+          overlay.showConnection(t('cloud.hostOffline'));
+          $('connectionSub').textContent = t('cloud.hostOfflineSub');
+          $('connectionSub').hidden = false;
+          $('reconnect').hidden = false;
+          $('reconnect').onclick = load;
+          return;
+        }
+        if (overlay.completedUpdateVersion) overlay.clearCompletedUpdateVersion();
+        if (host.sessionLocked) { overlay.showLocked(); return; }
+      } else {
+        applyCloudUi(false);
+        if (overlay.completedUpdateVersion && status.update?.current !== overlay.completedUpdateVersion) {
+          overlay.clearCompletedUpdateVersion();
+        }
+        overlay.receiveHostUpdate(host.update);
+        if (overlay.hostUpdating) return;
+        if (host.sessionLocked) { overlay.showLocked(); return; }
+        if (host.sameDevice) {
+          overlay.showConnection(t('conn.sameDevice'), true);
+          $('reconnect').hidden = true;
+          return;
+        }
       }
       const routeID =
         location.pathname.split('/')[1] === 'display'

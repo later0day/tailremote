@@ -1,0 +1,17 @@
+{
+  "name": "tailremote-cloudflare-relay",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "TailRemote Cloudflare Direct relay Worker (signaling + auth only; media stays direct WebRTC)",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "dev": "wrangler dev --local --ip 127.0.0.1",
+    "dry-run": "wrangler deploy --dry-run"
+  },
+  "devDependencies": {
+    "miniflare": "5.20261217.1",
+    "wrangler": "4.177.0",
+    "ws": "8.21.0"
+  }
+}

@@ -2,6 +2,7 @@
 .swiftpm/
 macos/.build/
 macos/.swiftpm/
+.wrangler/
 macos/dist/
 .DS_Store
 __pycache__/

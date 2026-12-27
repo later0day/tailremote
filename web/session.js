@@ -1,5 +1,6 @@
 import { codecName, createHevcFallbackTracker, createJitterBufferController, hasMain10HEVC, shouldPreferHdr, setViewerOffer, sortVideoCodecs, supportsEfficientHEVC } from './codec.js';
 import { api, getClientId } from './api.js';
+import { cloudMode, relayIceServers } from './cloud.js';
 import { resolveOfferMaxSize } from './display-mode.js';
 import { t } from './i18n.js';
 import { inputSender } from './input.js';
@@ -16,6 +17,30 @@ import { readInboundVideoDiag, summarizeRtcStats } from './rtc-stats.js';
 const AUTO_RECONNECT_DELAYS = [250, 500, 1000, 2000, 3500, 5000];
 const AUTO_RECONNECT_STEADY_DELAY_MS = 5000;
 const AUTO_RECONNECT_MAX_MS = 120000;
+
+// Bounded wait for ICE gathering completion. Resolves when gathering is
+// complete, the pc closes, or the bound expires — whichever first. Never
+// rejects; a partial candidate list after the bound is still sent.
+function waitForIceGathering(pc, boundMs) {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise((resolve) => {
+    const finish = () => {
+      pc.removeEventListener('icegatheringstatechange', onChange);
+      pc.removeEventListener('connectionstatechange', onChange);
+      pc.removeEventListener('icecandidate', onCandidate);
+      clearTimeout(timer);
+      resolve();
+    };
+    const onChange = () => {
+      if (pc.iceGatheringState === 'complete' || pc.connectionState === 'closed') finish();
+    };
+    const onCandidate = ({ candidate }) => { if (!candidate) finish(); };
+    const timer = setTimeout(finish, boundMs);
+    pc.addEventListener('icegatheringstatechange', onChange);
+    pc.addEventListener('connectionstatechange', onChange);
+    pc.addEventListener('icecandidate', onCandidate);
+  });
+}
 const ALLOWED_CURSOR_SHAPES = new Set([
   'default', 'none', 'text', 'pointer', 'ew-resize', 'ns-resize', 'nwse-resize',
   'nesw-resize', 'move', 'wait', 'progress', 'crosshair', 'not-allowed', 'grab', 'grabbing',
@@ -278,11 +303,19 @@ export function initSession({
     } else {
       ov()?.showConnection(t('conn.connectingTo', { name: host.name }));
     }
+    let cloud = null;
     try {
       const preferences = videoPreferences();
       if (!preferences) return;
       const { effectiveCodec, preferHdr } = preferences;
-      const pc = new RTCPeerConnection({ iceServers: [] });
+      // LAN/Tailscale mode keeps the empty list (direct host candidates).
+      // Cloudflare Direct mode configures STUN only — turn:/turns: is
+      // rejected outright; there is no media relay fallback.
+      cloud = await cloudMode();
+      if (generation !== version) return;
+      if (cloud?.error) throw new Error(t('cloud.invalidConfig'));
+      const iceServers = cloud ? relayIceServers(cloud.stunUrls) : [];
+      const pc = new RTCPeerConnection({ iceServers });
       const channel = pc.createDataChannel('input');
       channel.binaryType = 'arraybuffer';
       let inputFailed = false;
@@ -556,13 +589,24 @@ export function initSession({
           presentationWatchdog.stop();
           snapshotRtcStats(pc);
           if (ov()?.hostUpdating) return;
-          if (!scheduleAutoReconnect(t('conn.lost'))) {
+          if (cloud || !scheduleAutoReconnect(t('conn.lost'))) {
             video.pause();
             video.srcObject = null;
-            ov()?.showConnection(t('conn.lost'), true, {
-              context: 'WebRTC session',
-              error: `PeerConnection failed (ice=${pc.iceConnectionState || 'unknown'})`,
-            });
+            if (cloud) {
+              // Cloudflare Direct has no relay fallback: an ICE failure is a
+              // definitive "direct path unreachable" outcome, shown as such.
+              ov()?.showConnection(t('cloud.iceFailed'), true, {
+                context: 'WebRTC session (cloud)',
+                error: `Direct ICE failed (ice=${pc.iceConnectionState || 'unknown'}); no relay fallback in Cloudflare Direct mode`,
+              });
+              $('connectionSub').textContent = t('cloud.iceFailedSub');
+              $('connectionSub').hidden = false;
+            } else {
+              ov()?.showConnection(t('conn.lost'), true, {
+                context: 'WebRTC session',
+                error: `PeerConnection failed (ice=${pc.iceConnectionState || 'unknown'})`,
+              });
+            }
           }
         }
       };
@@ -582,6 +626,12 @@ export function initSession({
       if (prefs.audio) pc.addTransceiver('audio', { direction: 'recvonly' });
       const offerMeta = await setViewerOffer(pc, streamGeometry, offerFps, effectiveCodec, preferHdr, requestFps);
       // The browser connects to the private UDP candidate in the host answer.
+      if (generation !== version) return;
+      // Cloudflare Direct: the host dials the viewer's candidates from the
+      // offer SDP, so wait (bounded) for ICE gathering to finish — srflx
+      // (STUN) and IPv6 candidates can arrive seconds after
+      // setLocalDescription. Sending early would drop them.
+      if (cloud) await waitForIceGathering(pc, 3000);
       if (generation !== version) return;
       session.preferHdr = Boolean(offerMeta.hdr);
       if (preferHdr && !session.preferHdr) {
@@ -651,11 +701,18 @@ export function initSession({
           context: 'WebRTC signaling',
           error: error.detail || error.message || `HTTP ${error.status}`,
         });
-      } else if (!scheduleAutoReconnect(error.detail || error.message)) {
+      } else if (cloud || !scheduleAutoReconnect(error.detail || error.message)) {
+        if (cloud) {
+          clearAutoReconnect(true);
+        }
         ov()?.showConnection(t('conn.failed'), true, {
           context: 'WebRTC signaling',
           error: error.detail || error.message || String(error),
         });
+        if (cloud) {
+          $('connectionSub').textContent = error.message;
+          $('connectionSub').hidden = false;
+        }
       }
     }
   }

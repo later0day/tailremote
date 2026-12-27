@@ -1,4 +1,4 @@
-export const I18N_VERSION = '6f046e375764';
+export const I18N_VERSION = 'eeccc3b2cf90';
 
 export const SUPPORTED_LOCALES = [
   'en',
@@ -78,6 +78,18 @@ const EN_DICT = {
   "conn.sessionLocked": "The host is locked. Unlock it on the host, then reconnect.",
   "conn.reverseControl": "{name} is controlling this device. Switching will disconnect its remote desktop sessions with this device.",
   "conn.kept": "Existing connection kept.",
+  "cloud.authTitle": "Access key",
+  "cloud.authPlaceholder": "Enter access key",
+  "cloud.authPrompt": "Enter the access key for this desktop.",
+  "cloud.connect": "Connect",
+  "cloud.incorrectKey": "Incorrect access key.",
+  "cloud.rateLimited": "Too many attempts. Try again in a minute.",
+  "cloud.invalidConfig": "Cloudflare Direct requires a valid STUN-only configuration.",
+  "cloud.hostOffline": "Waiting for your Mac to connect…",
+  "cloud.hostOfflineSub": "Open TailRemote on your Mac and enable Cloudflare Direct.",
+  "cloud.iceFailed": "Direct connection unreachable.",
+  "cloud.iceFailedSub": "Cloudflare Direct has no relay fallback. A direct IPv6 route between this browser and your Mac is required (check IPv6/firewall/NAT).",
+  "cloud.unsupported": "Not available in Cloudflare mode.",
   "toolbar.aria": "Desktop controls",
   "toolbar.pin": "Pin toolbar",
   "toolbar.pinTitle": "Pin toolbar (keep visible)",
@@ -252,11 +264,14 @@ function fetchPack(lang) {
   if (typeof fetch !== 'function') return Promise.resolve(null);
   const existing = inFlight.get(lang);
   if (existing) return existing;
-  const url = resolveBaseUrl() + '/' + encodeURIComponent(lang) + '.json?v=' + encodeURIComponent(I18N_VERSION);
+
   const controller = typeof AbortController === 'function' ? new AbortController() : null;
   let timer = null;
   const promise = (async () => {
     try {
+      const cloud = typeof window !== 'undefined' ? await window.__trCloudConfig : null;
+      const base = cloud?.mode === 'cloudflare' ? '/i18n' : resolveBaseUrl();
+      const url = base + '/' + encodeURIComponent(lang) + '.json?v=' + encodeURIComponent(I18N_VERSION);
       if (controller) {
         timer = setTimeout(() => controller.abort(), resolveTimeoutMs());
       }

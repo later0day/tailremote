@@ -39,7 +39,21 @@
         history.replaceState(null, '', u.pathname + u.search + u.hash);
       }
       if (!window.__trInitialStatus) {
-        window.__trStatusFetch = fetch('/api/status', { cache: 'no-store' });
+        // Cloudflare Direct detection runs first (raw fetch, no api()
+        // dependency); the /api/status prefetch then targets the endpoint
+        // that actually exists in the detected mode.
+        const cloudProbe = new AbortController();
+        const cloudTimer = setTimeout(() => cloudProbe.abort(), 2500);
+        window.__trCloudConfig = fetch('/api/relay/config', { cache: 'no-store', signal: cloudProbe.signal })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+          .finally(() => clearTimeout(cloudTimer));
+        window.__trStatusFetch = window.__trCloudConfig.then((config) => {
+          const path = config && config.mode === 'cloudflare'
+            ? '/api/relay/host-status'
+            : '/api/status';
+          return fetch(path, { cache: 'no-store' });
+        });
         window.__trStatusFetch.catch(() => {});
       }
     </script>
@@ -150,6 +164,8 @@
           <div id="connectionTitle" data-i18n="conn.connecting">Connecting to your desktop…</div>
           <div id="connectionSub" class="connectionSub" hidden></div>
           <form id="authForm" class="authForm" hidden>
+            <input id="cloudPassword" type="password" data-i18n-placeholder="cloud.authPlaceholder" data-i18n-aria="cloud.authTitle" aria-describedby="connectionTitle authError" autocomplete="current-password" autocapitalize="off" spellcheck="false" pattern="[0-9a-f]{64}" minlength="64" maxlength="64" disabled hidden />
+            <button id="cloudLogin" type="submit" data-i18n="cloud.connect" hidden>Connect</button>
             <div class="authCode" role="group" aria-labelledby="connectionTitle">
               <input id="authToken" type="text" aria-label="1 / 6" aria-describedby="connectionTitle authError" autocapitalize="characters" autocorrect="off" spellcheck="false" autocomplete="one-time-code" inputmode="text" required />
               <input id="authDigit2" type="text" aria-label="2 / 6" aria-describedby="connectionTitle authError" autocapitalize="characters" autocorrect="off" spellcheck="false" autocomplete="one-time-code" inputmode="text" required />
