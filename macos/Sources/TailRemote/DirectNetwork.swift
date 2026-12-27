@@ -115,6 +115,32 @@ enum DirectNetwork {
         )
     }
 
+    /// IPv6 global unicast addresses (GUAs) suitable for public use, from
+    /// UP/RUNNING non-loopback interfaces, deduplicated and stably sorted
+    /// (physical adapters first, then by name and address). Dynamically
+    /// re-enumerated on every call; empty when this Mac has no public IPv6.
+    /// An entry does NOT prove inbound reachability (a router IPv6 firewall
+    /// may still drop unsolicited traffic); it is a candidate only.
+    static func publicIPv6Addresses() -> [String] {
+        var candidates: [String] = []
+        var seen: Set<String> = []
+        for iface in enumerateIPv6Interfaces() {
+            guard candidates.count < maxPublicV6 else { break }
+            guard isPublicIPv6Candidate(iface.address) else { continue }
+            guard seen.insert(iface.address).inserted else { continue }
+            candidates.append(iface.address)
+        }
+        return candidates
+    }
+
+    /// A bare IP literal formatted for a URL authority: IPv6 gets brackets,
+    /// everything else (IPv4 or a hostname) is returned as-is.
+    static func urlHost(_ ip: String) -> String {
+        let value = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard parseIPv6(value) != nil, !value.hasPrefix("[") else { return value }
+        return "[\(value)]"
+    }
+
     static func normalizeMappedIPv4(_ raw: String) -> String {
         var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if value.hasPrefix("["), value.hasSuffix("]") {
@@ -231,20 +257,210 @@ enum DirectNetwork {
 
     static func shareURL(ip: String, port: UInt16, token: String) -> String {
         if DirectNetworkConfig.isShortToken(token) {
-            return "http://\(ip):\(port)/t/\(token)"
+            return "http://\(urlHost(ip)):\(port)/t/\(token)"
         }
-        return "http://\(ip):\(port)/?token=\(token)"
+        return "http://\(urlHost(ip)):\(port)/?token=\(token)"
     }
 
     static func qrURL(ip: String, port: UInt16, token: String) -> String {
         if DirectNetworkConfig.isShortToken(token) {
-            return "HTTP://\(ip):\(port)/T/\(token)"
+            return "HTTP://\(urlHost(ip)):\(port)/T/\(token)"
         }
         return shareURL(ip: ip, port: port, token: token)
     }
 
     static func baseURL(ip: String, port: UInt16) -> String {
-        "http://\(ip):\(port)"
+        "http://\(urlHost(ip)):\(port)"
+    }
+
+    // ---- IPv6 public candidates ---------------------------------------------------
+
+    private static let maxPublicV6 = 4
+
+    /// IPv6 addresses of UP/RUNNING non-loopback interfaces, physical
+    /// (built-in) adapters first, then by interface name and address.
+    /// Link-local entries carry a zone suffix ("%en0") on macOS; they are
+    /// kept as-is here and never pass the GUA filter (which rejects zoned
+    /// literals), so only zone-free GUAs survive.
+    private static func enumerateIPv6Interfaces() -> [DirectNetworkInterface] {
+        var pointer: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&pointer) == 0, let first = pointer else { return [] }
+        defer { freeifaddrs(first) }
+
+        var results: [DirectNetworkInterface] = []
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = cursor {
+            defer { cursor = current.pointee.ifa_next }
+            let flags = Int32(current.pointee.ifa_flags)
+            guard (flags & IFF_UP) != 0,
+                  (flags & IFF_RUNNING) != 0,
+                  (flags & IFF_LOOPBACK) == 0,
+                  let addr = current.pointee.ifa_addr,
+                  addr.pointee.sa_family == UInt8(AF_INET6) else { continue }
+
+            var hostBuffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(addr, socklen_t(addr.pointee.sa_len),
+                              &hostBuffer, socklen_t(hostBuffer.count),
+                              nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let ip = String(cString: hostBuffer)
+
+            let name = String(cString: current.pointee.ifa_name)
+            results.append(DirectNetworkInterface(
+                name: name,
+                address: ip,
+                label: "\(name) · \(ip)"
+            ))
+        }
+
+        return results.insertionSorted { lhs, rhs in
+            let lRank = ipv6SortRank(lhs.name)
+            let rRank = ipv6SortRank(rhs.name)
+            if lRank != rRank { return lRank < rRank }
+            if lhs.name != rhs.name { return lhs.name < rhs.name }
+            return compareIPv6Literal(lhs.address, rhs.address) == .orderedAscending
+        }
+    }
+
+    /// Non-virtual first (en0 and friends, bridge members), virtual
+    /// adapters (utun/awdl/llw/bridge/VM/containers) last: their addresses
+    /// are real but less trustworthy as public candidates.
+    private static func ipv6SortRank(_ name: String) -> Int {
+        if name.hasPrefix("en") { return 0 }
+        if name.hasPrefix("bridge") { return 0 }
+        if name.hasPrefix("utun") { return 1 }
+        if name.hasPrefix("awdl") || name.hasPrefix("llw") { return 1 }
+        return 1
+    }
+
+    /// Pure address classification for a textual IPv6 address: true only
+    /// for a global unicast address (2000::/3) the internet routes and we
+    /// are willing to publish — not ULA, not link-local, not an
+    /// IPv4-mapped/compatible form, not Teredo/6to4/documentation.
+    /// Zoned literals ("fe80::1%en0") are rejected.
+    static func isPublicIPv6Candidate(_ raw: String) -> Bool {
+        guard let words = parseIPv6(raw) else { return false }
+        return isPublicIPv6Words(words)
+    }
+
+    private static func isPublicIPv6Words(_ words: [UInt16]) -> Bool {
+        guard words.count == 8 else { return false }
+        // Global unicast space is 2000::/3: the first three bits are 001.
+        // This alone excludes unspecified, loopback, ULA (fc00::/7),
+        // link-local (fe80::/10), multicast (ff00::/8), IPv4-mapped and
+        // IPv4-compatible (::/96 and ::ffff:0:0/96).
+        let high = words[0]
+        guard high & 0xE000 == 0x2000 else { return false }
+        // 2001::/32 Teredo, 2001:db8::/32 documentation, 2002::/16 6to4.
+        if high == 0x2001 {
+            let second = words[1]
+            if second == 0x0000 { return false }   // Teredo
+            if second == 0x0DB8 { return false }   // documentation
+        } else if high == 0x2002 {
+            return false                            // 6to4
+        }
+        return true
+    }
+
+    /// Parses a textual IPv6 literal into eight 16-bit groups, or nil.
+    /// Accepts "::" compression and embedded IPv4 tails; rejects zone
+    /// indices ("%en0"), brackets, ports, empty pieces and overflow.
+    static func parseIPv6(_ raw: String) -> [UInt16]? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty,
+              !text.contains("%"),
+              !text.contains("["),
+              !text.contains("]") else { return nil }
+
+        let halves = text.components(separatedBy: "::")
+        guard halves.count <= 2 else { return nil }
+        let headText = halves[0]
+        let tailText = halves.count == 2 ? halves[1] : ""
+
+        guard let head = parseIPv6Groups(headText),
+              let tail = parseIPv6Groups(tailText) else { return nil }
+
+        let missing = 8 - head.count - tail.count
+        if halves.count == 2 {
+            guard missing >= 1 else { return nil }
+        } else {
+            guard headText.isEmpty || missing == 0 else { return nil }
+        }
+        var words = head
+        words.append(contentsOf: [UInt16](repeating: 0, count: missing))
+        words.append(contentsOf: tail)
+        guard words.count == 8 else { return nil }
+        return words
+    }
+
+    /// The colon-separated groups of one "::" half ("" means none).
+    /// A trailing embedded IPv4 dotted quad counts as two groups.
+    private static func parseIPv6Groups(_ text: String) -> [UInt16]? {
+        guard !text.isEmpty else { return [] }
+        let pieces = text.components(separatedBy: ":")
+        var groups: [UInt16] = []
+        for (index, piece) in pieces.enumerated() {
+            let isLast = index == pieces.count - 1
+            if piece.contains(".") {
+                guard isLast, let pair = parseIPv6EmbeddedIPv4(piece) else { return nil }
+                groups.append(pair.0)
+                groups.append(pair.1)
+            } else {
+                guard let value = parseIPv6HexGroup(piece) else { return nil }
+                groups.append(value)
+            }
+        }
+        return groups
+    }
+
+    private static func parseIPv6HexGroup(_ piece: String) -> UInt16? {
+        let chars = Array(piece)
+        guard (1...4).contains(chars.count) else { return nil }
+        var value: UInt32 = 0
+        for ch in chars {
+            guard let digit = hexDigit(ch) else { return nil }
+            value = value << 4 | UInt32(digit)
+        }
+        return UInt16(value)
+    }
+
+    /// An embedded IPv4 dotted quad as two 16-bit groups.
+    private static func parseIPv6EmbeddedIPv4(_ text: String) -> (UInt16, UInt16)? {
+        let parts = text.components(separatedBy: ".")
+        guard parts.count == 4 else { return nil }
+        var octets = [UInt16]()
+        for part in parts {
+            let chars = Array(part)
+            guard (1...3).contains(chars.count),
+                  chars.allSatisfy({ $0.isNumber && $0.isASCII }) else { return nil }
+            guard let value = UInt16(part), value <= 255 else { return nil }
+            octets.append(value)
+        }
+        return (octets[0] << 8 | octets[1], octets[2] << 8 | octets[3])
+    }
+
+    private static func hexDigit(_ ch: Character) -> Int? {
+        switch ch {
+        case "0"..."9": return ch.wholeNumberValue
+        case "a"..."f": return ch.asciiValue.map { Int($0 - 97 + 10) }
+        case "A"..."F": return ch.asciiValue.map { Int($0 - 65 + 10) }
+        default: return nil
+        }
+    }
+
+    /// Compares two textual IPv6 literals by their 16-bit groups
+    /// (lexicographic on the parsed words), so IPv6 candidates sort
+    /// numerically, not alphabetically. Falls back to a plain string
+    /// compare when either side fails to parse.
+    private static func compareIPv6Literal(_ a: String, _ b: String) -> ComparisonResult {
+        guard let lhs = parseIPv6(a), let rhs = parseIPv6(b) else {
+            return a.compare(b)
+        }
+        for i in 0..<8 {
+            if lhs[i] != rhs[i] {
+                return lhs[i] < rhs[i] ? .orderedAscending : .orderedDescending
+            }
+        }
+        return .orderedSame
     }
 
     static func isLinkLocalIPv4(_ ip: String) -> Bool {
