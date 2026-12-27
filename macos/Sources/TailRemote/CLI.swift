@@ -52,6 +52,8 @@ enum TailRemoteCLI {
             code = runDisplay(args: rest)
         case "direct":
             code = runDirect(args: rest)
+        case "cloudflare":
+            code = runCloudflare(args: rest)
         case "wake":
             code = runWake(args: rest)
         default:
@@ -79,6 +81,10 @@ enum TailRemoteCLI {
           tailremote direct on [--port N]    Enable Direct Network (LAN / VPN) listener
           tailremote direct off              Disable Direct Network listener
           tailremote direct rotate-token     Generate a new Direct Network access token
+          tailremote cloudflare on --worker <url>
+                                             Enable Cloudflare Direct relay (host secret on stdin)
+          tailremote cloudflare off          Disable Cloudflare Direct relay
+          tailremote cloudflare status       Show Cloudflare relay connection status
           tailremote wake <peer|mac>         Send Wake-on-LAN packet to an offline peer or MAC
           tailremote --help                  Show this help message
 
@@ -347,6 +353,147 @@ enum TailRemoteCLI {
             let urls = strsVal(obj, "urls")
             if enabled, !urls.isEmpty { printSectionC("URLs:", urls) }
             return 0
+        }
+    }
+
+    // MARK: - Cloudflare Direct relay commands
+
+    /// Reads the host secret from stdin. On a TTY, terminal echo is
+    /// disabled while reading. The value is never printed, logged, or
+    /// embedded in URLs; only error pass/fail is reported.
+    private static func readHostSecretFromStdin() -> String? {
+        let secret: String?
+        if isatty(STDIN_FILENO) == 1 {
+            var term = termios()
+            guard tcgetattr(STDIN_FILENO, &term) == 0 else { return nil }
+            var original = term
+            term.c_lflag &= ~tcflag_t(ECHO)
+            guard tcsetattr(STDIN_FILENO, TCSAFLUSH, &term) == 0 else { return nil }
+            defer { _ = tcsetattr(STDIN_FILENO, TCSAFLUSH, &original) }
+            fputs("Host secret (64 hex chars, input hidden): ", stderr)
+            secret = readLine(strippingNewline: true)
+            fputs("\n", stderr)
+        } else {
+            secret = readLine(strippingNewline: true)
+        }
+        guard let value = secret?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else { return nil }
+        return value
+    }
+
+    @inline(never)
+    private static func runCloudflare(args: [String]) -> Int32 {
+        guard let action = args.first else {
+            return failC("Usage: tailremote cloudflare on --worker <url> | off | status")
+        }
+        switch action {
+        case "on":
+            var workerURL: String?
+            var i = 1
+            while i < args.count {
+                if args[i] == "--worker" {
+                    guard i + 1 < args.count, !args[i + 1].isEmpty else {
+                        return failC("Missing URL after --worker.")
+                    }
+                    workerURL = args[i + 1]
+                    i += 2
+                } else if args[i] == "--help" || args[i] == "-h" {
+                    puts("Usage: tailremote cloudflare on --worker <url>  (host secret on stdin)")
+                    return 0
+                } else {
+                    return failC("Unexpected Cloudflare argument.")
+                }
+            }
+            guard let workerURL else {
+                return failC("A --worker <url> is required (https://<your-worker>.workers.dev).")
+            }
+            guard CloudflareRelayConfig(enabled: true, workerURL: workerURL).websocketURL() != nil else {
+                return fail("Invalid worker URL. Expected https://<host> (ws:// only for localhost development).")
+            }
+            guard let secret = readHostSecretFromStdin() else {
+                return failC("No host secret provided on stdin.")
+            }
+            do {
+                try CloudflareKeyStore.writeSecret(secret)
+            } catch {
+                if let platformError = error as? PlatformError {
+                    return fail(platformError.localizedDescription)
+                }
+                return fail("Could not store the host secret: " + error.localizedDescription)
+            }
+            // Persist settings; a running host picks them up live.
+            var config = CloudflareRelayConfig.load()
+            config.enabled = true
+            config.workerURL = workerURL
+            do {
+                try CloudflareRelayConfig.save(config)
+            } catch {
+                return fail("Could not save settings: " + error.localizedDescription)
+            }
+            let applied = localRequest(method: "POST", path: "/api/cloudflare", body: try? JSONSerialization.data(withJSONObject: ["enabled": true, "workerURL": workerURL]), timeout: 10)
+            switch applied {
+            case .notRunning:
+                outKV("Cloudflare:", "enabled (worker " + workerURL + "; starts on next `tailremote start`)")
+            case .transportError(let message):
+                outKV("Cloudflare:", "enabled (worker " + workerURL + "; saved)")
+                return fail("Host not updated live: " + message)
+            case .response(let code, let data):
+                guard code == 200 else {
+                    return fail(extractError(data) ?? "The running host rejected the Cloudflare settings.")
+                }
+                outKV("Cloudflare:", "enabled (worker " + workerURL + ")")
+                if let obj = parseJSON(data), let state = rawStr(obj, "state"), state != "connected" {
+                    outKV("Relay:    ", state + (rawStr(obj, "error").map { " (" + $0 + ")" } ?? ""))
+                }
+            }
+            return 0
+
+        case "off":
+            guard args.count == 1 else { return failC("Usage: tailremote cloudflare off") }
+            var config = CloudflareRelayConfig.load()
+            config.enabled = false
+            do {
+                try CloudflareRelayConfig.save(config)
+            } catch {
+                return fail("Could not save settings: " + error.localizedDescription)
+            }
+            CloudflareKeyStore.removeSecret()
+            let applied = localRequest(method: "POST", path: "/api/cloudflare", body: try? JSONSerialization.data(withJSONObject: ["enabled": false]), timeout: 10)
+            switch applied {
+            case .notRunning:
+                puts("Cloudflare: disabled (starts disabled on next `tailremote start`)")
+            case .transportError(let message):
+                puts("Cloudflare: disabled (saved)")
+                return fail("Host not updated live: " + message)
+            case .response(let code, let data):
+                guard code == 200 else {
+                    return fail(extractError(data) ?? "The running host rejected the Cloudflare settings.")
+                }
+                puts("Cloudflare: disabled")
+            }
+            return 0
+
+        case "status":
+            guard args.count == 1 else { return failC("Usage: tailremote cloudflare status") }
+            let cloud: NSDictionary
+            if let status = fetchStatus(), let live = dictVal(status, "cloudflare") {
+                cloud = live
+            } else {
+                let saved = CloudflareRelayConfig.load()
+                cloud = ["enabled": saved.enabled, "workerURL": saved.workerURL, "state": "idle (host not running)"]
+            }
+            let enabled = boolVal(cloud, "enabled")
+            let worker = rawStr(cloud, "workerURL") ?? "(not configured)"
+            let state = rawStr(cloud, "state") ?? "idle"
+            outKV("Cloudflare:", (enabled ? "enabled" : "disabled") + " (worker " + worker + ")")
+            outKV("Relay:      ", state)
+            if let error = rawStr(cloud, "error") {
+                outKV("Error:      ", error)
+            }
+            return 0
+
+        default:
+            return failC("Unknown Cloudflare subcommand. Use on, off, or status.")
         }
     }
 

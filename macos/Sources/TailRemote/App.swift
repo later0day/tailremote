@@ -187,6 +187,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         }
                     }
                 }
+                // Cloudflare Direct relay: starts only when enabled and
+                // fully configured; no LAN listener, no Tailscale login.
+                await self.host.startCloudflareIfConfigured()
                 Task { [weak self] in
                     guard let self else { return }
                     do { try await self.host.displays.restoreVirtual() }
@@ -255,6 +258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         #endif
         tailnetRecovery.stop()
+        Task { [host] in await host.stopCloudflareRelayPublic() }
         menuDiscoveryGen &+= 1
         pathMonitor?.cancel()
         pathMonitor = nil

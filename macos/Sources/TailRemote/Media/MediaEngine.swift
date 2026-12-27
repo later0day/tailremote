@@ -33,7 +33,10 @@ struct MediaTransportSessionSnapshot {
 
 @MainActor
 final class MediaEngine {
+    typealias OfferNegotiator = @MainActor (TailRTCSession, MediaTransportOfferOptions,
+        ((CaptureLimits) async throws -> Void)?) async throws -> MediaTransportAnswerResult
     private let backend: TailRTCBackend
+    private let offerNegotiator: OfferNegotiator
     private var sessions: [String: ActiveSession] = [:]
     private var activity: NSObjectProtocol?
     private nonisolated(unsafe) var screenWakeObserver: NSObjectProtocol?
@@ -145,8 +148,11 @@ final class MediaEngine {
         }
     }
 
-    init(backend: TailRTCBackend = TailRTCBackend(useSystemAudioCapture: true)) {
+    init(backend: TailRTCBackend = TailRTCBackend(useSystemAudioCapture: true), offerNegotiator: OfferNegotiator? = nil) {
         self.backend = backend
+        self.offerNegotiator = offerNegotiator ?? { transport, options, prepared in
+            try await transport.negotiateOffer(options, onNegotiated: prepared)
+        }
     }
 
     var supportedCodecs: [String] { backend.supportedCodecs }
@@ -190,6 +196,13 @@ final class MediaEngine {
     func endDirectViewers() {
         var ids: [String] = []
         for (id, session) in sessions where session.direct { ids.append(id) }
+        for id in ids { close(sessionID: id) }
+    }
+
+    func endCloudViewers() {
+        let ids = sessions.compactMap { id, session in
+            session.ownerClientIP?.hasPrefix("cf:") == true ? id : nil
+        }
         for id in ids { close(sessionID: id) }
     }
 
@@ -274,9 +287,10 @@ final class MediaEngine {
                 direct: direct,
                 fixedBenchmarkBitrateBps: fixedRateBps
             )
-            let result = try await transport.negotiateOffer(options) { limits in
+            let result = try await offerNegotiator(transport, options) { limits in
                 session.startPreparing(displayID: displayID, fps: fps, limits: limits, maxSize: maxCaptureSize, showCursor: showCursor)
             }
+            try Task.checkCancellation()
             guard sessions[id] != nil else { throw MediaError("Session closed.") }
             if let clientID, !clientID.isEmpty {
                 closeOtherClients(keeping: clientID, excluding: id)
@@ -381,7 +395,8 @@ final class MediaEngine {
 
     private func closeOtherClients(keeping clientID: String, excluding currentID: String) {
         let displaced = sessions.compactMap { (sessionID, session) -> (String, ActiveSession)? in
-            guard sessionID != currentID, session.clientID != clientID else { return nil }
+            guard sessionID != currentID, session.clientID != clientID,
+                  session.ownerClientIP?.hasPrefix("cf:") != true else { return nil }
             return (sessionID, session)
         }
         for (sessionID, session) in displaced {

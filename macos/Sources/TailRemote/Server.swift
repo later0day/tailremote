@@ -13,6 +13,12 @@ struct HostRequest: Sendable {
     let clientIP: String?
     let hostHeader: String?
     let query: [String: String]
+    /// Authenticated cloud-relay viewer identity. Non-nil only for requests
+    /// dispatched by the Cloudflare relay adapter (never local, never
+    /// direct-LAN). Explicit field rather than ambient state so identity
+    /// survives every await inside route handling without cross-request
+    /// bleed on the MainActor.
+    let cloudViewer: String?
 
     init(
         method: String,
@@ -23,7 +29,8 @@ struct HostRequest: Sendable {
         directToken: String?,
         clientIP: String?,
         hostHeader: String?,
-        query: [String: String] = [:]
+        query: [String: String] = [:],
+        cloudViewer: String? = nil
     ) {
         self.method = method
         self.path = path
@@ -34,6 +41,7 @@ struct HostRequest: Sendable {
         self.clientIP = clientIP
         self.hostHeader = hostHeader
         self.query = query
+        self.cloudViewer = cloudViewer
     }
 }
 
