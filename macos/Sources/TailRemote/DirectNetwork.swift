@@ -778,7 +778,11 @@ enum SettingsStore {
                 return DirectNetworkConfig(enabled: enabled, port: port, token: token)
             }
         }
-        return DirectNetworkConfig(enabled: !tailscaleInstalled())
+        // Cloud-only startup must not inherit the legacy "no Tailscale ⇒
+        // enable LAN" default. Explicit LAN settings above remain authoritative.
+        let cloudEnabled = (root[CloudflareRelayConfig.settingsKey] as? [String: Any])
+            .flatMap { JSONObject.bool($0, "enabled") } ?? false
+        return DirectNetworkConfig(enabled: !cloudEnabled && !tailscaleInstalled())
     }
 
     static func saveDirectNetwork(_ config: DirectNetworkConfig, to url: URL = defaultURL) throws {

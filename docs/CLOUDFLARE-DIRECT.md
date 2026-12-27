@@ -118,7 +118,7 @@ sessionLocked?, lastSessionError?(截断200字符)
 
 - 设置 `cloudflareRelay.enabled`（默认 **false**）+ `workerURL`，持久化于 settings.json；host secret 独立 0600 文件。配置随应用启动持久生效、自动重连；只有 TailRemote 一个应用实例。
 - CLI：`tailremote cloudflare on --worker <url>`（secret 从 **stdin** 读取，TTY 下关闭回显；不打印、不进 URL/日志）、`tailremote cloudflare off`、`tailremote cloudflare status`。状态输出仅 worker URL 与连接状态/错误（不含凭据）。运行中经 `POST /api/cloudflare`（**仅 local**）热更新；错误配置返回非 2xx，不会吞掉失败后返回 200。`off` 删除独立 host key；`status` 在应用未运行时仍显示已保存配置及 idle 状态。
-- 默认关闭、离线默认不启动；enabled 但 secret 缺失/worker URL 非法时不启动并记录错误，不隐式开启 LAN 监听、不要求 Tailscale 登录。v1 不做完整设置 GUI；如需提示用现有翻译机制（AppLanguage），不做无关重构。
+- 默认关闭、离线默认不启动；enabled 但 secret 缺失/worker URL 非法时不启动并记录错误，不隐式开启 LAN 监听、不要求 Tailscale 登录。Cloudflare 已启用且没有显式 LAN 设置时，启动抑制旧的“未安装 Tailscale 就自动开 LAN”默认；已有显式 LAN 设置保持原值。v1 不做完整设置 GUI；如需提示用现有翻译机制（AppLanguage），不做无关重构。
 
 ## 9. 失败语义（明确失败，不降级）
 
