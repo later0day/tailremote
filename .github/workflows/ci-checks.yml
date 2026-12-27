@@ -21,6 +21,8 @@ on:
       - 'shared/**'
       - '.github/workflows/ci-checks.yml'
       - '.github/workflows/release.yml'
+      - '.github/workflows/retry-capacity.yml'
+      - 'scripts/retry-capacity.cjs'
   workflow_dispatch:
 
 permissions:
@@ -90,7 +92,7 @@ jobs:
           while IFS= read -r f; do
             [[ -z "$f" ]] && continue
             case "$f" in
-              .github/workflows/ci-checks.yml)
+              .github/workflows/ci-checks.yml|.github/workflows/retry-capacity.yml|scripts/retry-capacity.cjs)
                 set_all_true
                 ;;
               web/*|scripts/minify-web*|scripts/minify_web_assets.py)
@@ -268,14 +270,9 @@ jobs:
     if: >-
       needs.changes.outputs.macos == 'true' &&
       (github.repository != 'LewisOrton/tailremote-dev' || github.event_name == 'workflow_dispatch')
-    # Dual-pool redundancy (same strategy as the release workflow): a queue
-    # timeout on either hosted macOS label no longer cancels the CI run.
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        runner: [macos-15, macos-26]
-    runs-on: ${{ matrix.runner }}
+    # Capacity retries use the other pool without running the test suite twice.
+    runs-on: ${{ github.run_attempt == 2 && 'macos-26' || 'macos-15' }}
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

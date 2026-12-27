@@ -307,6 +307,7 @@ def run_data_saver_offer_check(
     })
     cdp = CDPClient(ws_url, timeout=15, handshake_timeout=15)
     target, session = open_cdp_target(cdp)
+    pin_english_locale(cdp, session)
     diag = Diagnostics()
     cdp.on_event(diag.handle_event)
 
@@ -443,6 +444,7 @@ def run_unavailable_storage_check(
             })
             cdp = CDPClient(ws_url, timeout=15, handshake_timeout=15)
             target, session = open_cdp_target(cdp)
+            pin_english_locale(cdp, session)
             diag = Diagnostics()
             cdp.on_event(diag.handle_event)
             try:

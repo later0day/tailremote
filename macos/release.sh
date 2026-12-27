@@ -12,6 +12,8 @@ UNSIGNED_BUILD="${MACOS_UNSIGNED_BUILD:-0}"
 if [[ "$UNSIGNED_BUILD" == "1" ]]; then
     # Fork build without Apple Developer ID credentials: ad-hoc sign, skip notarization.
     echo "::notice::Building unsigned fork release (ad-hoc signature, no notarization)."
+    export SIGN_IDENTITY=-
+    export HARDENED_RUNTIME=0
 elif [[ -z "${NOTARY_PROFILE:-}" ]]; then
     fail "NOTARY_PROFILE is required for official macOS releases. Store credentials with 'xcrun notarytool store-credentials <profile> --apple-id <email> --team-id <TEAM_ID> --password <app-specific-password>' and pass NOTARY_PROFILE=<profile>, or set MACOS_UNSIGNED_BUILD=1 for an unsigned fork build."
 fi
@@ -94,7 +96,9 @@ fi
 
 if [[ "$UNSIGNED_BUILD" == "1" ]]; then
     # Unsigned fork build: ad-hoc sign the DMG and skip notarization entirely.
-    codesign --force --sign - "$dmg_path" || true
+    codesign --verify --deep --strict "$app"
+    codesign --force --sign - --timestamp=none "$dmg_path"
+    codesign --verify --strict "$dmg_path"
 else
     codesign --force --sign "$SIGN_IDENTITY" --timestamp "$dmg_path"
 

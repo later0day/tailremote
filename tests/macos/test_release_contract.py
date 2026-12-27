@@ -280,33 +280,55 @@ class MacOSReleaseContractTest(unittest.TestCase):
         proc_dmg_team, _, _ = self._run_release({}, {"STUB_CODESIGN_DMG_META": dmg_wrong_team})
         self.assertNotEqual(proc_dmg_team.returncode, 0)
 
-    def test_release_workflow_enforces_fail_closed_macos_signing(self):
+    def test_explicit_unsigned_build_uses_adhoc_and_still_verifies_packages(self):
+        proc, calls, dist_files = self._run_release({"MACOS_UNSIGNED_BUILD": "1", "NOTARY_PROFILE": None,
+                                                   "SIGN_IDENTITY": DEV_ID})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("build.sh SIGN_IDENTITY=- HARDENED_RUNTIME=0", calls)
+        self.assertNotIn("notarytool submit", calls)
+        self.assertNotIn("stapler", calls)
+        self.assertIn("codesign --verify --deep --strict", calls)
+        self.assertIn("codesign --verify --strict", calls)
+        self.assertTrue(any(f.endswith(".dmg") for f in dist_files))
+        for flag in ("STUB_CODESIGN_VERIFY_APP_FAIL", "STUB_CODESIGN_VERIFY_DMG_FAIL"):
+            with self.subTest(flag=flag):
+                proc, _, _ = self._run_release({"MACOS_UNSIGNED_BUILD": "1"}, {flag: "1"})
+                self.assertNotEqual(proc.returncode, 0)
+
+    def test_release_workflow_selects_unsigned_path_when_credentials_are_absent(self):
         yml = RELEASE_YML.read_text(encoding="utf-8")
-
-        cert_run = _extract_step_run(yml, "Import Apple Developer ID certificate")
-        cert_proc = subprocess.run(
-            ["bash", "-euo", "pipefail", "-c", cert_run],
-            env={"PATH": "/usr/bin:/bin", "MACOS_CERT_P12": "", "MACOS_CERT_PASSWORD": ""},
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertNotEqual(cert_proc.returncode, 0)
-
-        notary_run = _extract_step_run(yml, "Store Apple notarytool profile")
-        notary_proc = subprocess.run(
-            ["bash", "-euo", "pipefail", "-c", notary_run],
-            env={"PATH": "/usr/bin:/bin", "APPLE_ID": "", "APPLE_TEAM_ID": "", "APPLE_APP_PASSWORD": ""},
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertNotEqual(notary_proc.returncode, 0)
+        cases = [
+            ("Import Apple Developer ID certificate", {"MACOS_CERT_P12": "", "MACOS_CERT_PASSWORD": ""}),
+            ("Store Apple notarization credentials", {"APPLE_ID": "", "APPLE_TEAM_ID": "", "APPLE_APP_PASSWORD": ""}),
+        ]
+        for step_name, secrets in cases:
+            with self.subTest(step=step_name), tempfile.TemporaryDirectory() as tmp:
+                env_file = Path(tmp) / "github-env"
+                proc = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", _extract_step_run(yml, step_name)],
+                    env={"PATH": "/usr/bin:/bin", "GITHUB_ENV": str(env_file), **secrets},
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn("MACOS_UNSIGNED_BUILD=1", env_file.read_text())
 
         build_step = _extract_step_block(yml, "Build and package macOS app")
         self.assertIn("APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}", build_step)
         self.assertIn("run: ./macos/release.sh", build_step)
         self.assertIn("name: macos-arm64\n          if-no-files-found: error", yml)
+
+    def test_workflow_swift_version_gate_matches_package_tools_version(self):
+        yml = RELEASE_YML.read_text(encoding="utf-8")
+        run = _extract_step_run(yml, "Select newest stable Xcode")
+        gate = run[run.index('python3 - "$SWIFT_INFO"'):]
+        for version, accepted in [("5.9.2", False), ("5.10", True), ("6.3.3", True), ("10.0", True)]:
+            with self.subTest(version=version):
+                proc = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", gate],
+                    env={"PATH": "/usr/bin:/bin", "SWIFT_INFO": f"Apple Swift version {version} (swiftlang-test)"},
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(proc.returncode == 0, accepted, proc.stderr)
 
 
 if __name__ == "__main__":

@@ -3,13 +3,21 @@
 All notable changes to TailRemote are documented in this file.
 Each release section is the single source of truth for GitHub Release notes (extracted via `python3 scripts/extract-changelog.py <version>`).
 
+## Unreleased
+
+### Fixes
+- Merged upstream changes through `aeb64bb`, including HDR10 negotiation, LAN audio pacing, iPhone clipboard handling, Windows encoder recovery, and Linux Wayland fixes.
+- Replaced the macOS runner matrix with a single build per attempt and bounded automatic retries for confirmed hosted runner capacity failures. Retry attempt 2 uses the other runner pool; compiler and test failures are not retried automatically.
+- Made HTTP network waits cancellation-aware so disconnected downloads and server shutdown release file handles without waiting for the idle timeout. Restored a short resource-release assertion and added shutdown coverage.
+- Generate release manifest URLs for the current fork repository.
+
 ## v2.5.2 (2026-12-27)
 
 Community fork maintenance release (AGPL-3.0). Fork builds are unsigned; see the release notes before installing.
 
 ### Fixes
-- **Release reliability under hosted-runner capacity pressure**: The macOS build now queues on both the macos-26 and macos-15 hosted pools (first pool to supply a runner wins), so a queue timeout on the newest label no longer cancels the release.
-- **Flaky stalled-download test**: The file-descriptor release assertion now polls up to 30 seconds with an early exit (healthy teardown still completes in milliseconds), fixing intermittent macOS CI failures.
+- **Release runner matrix**: Added macos-26 and macos-15 build entries. This still required both entries to finish successfully; the Unreleased recovery policy replaces it.
+- **Stalled-download test wait**: Extended the file-descriptor release assertion to 30 seconds. This did not resolve the underlying cancellation delay; the Unreleased fix addresses resource cleanup.
 
 ## v2.5.1 (2026-12-27, fork)
 
@@ -26,6 +34,7 @@ Community fork maintenance release (AGPL-3.0): security upgrade and release-supp
 ### Release tooling
 - **Automated `latest.json` manifest**: The updater manifest is now generated inside the release workflow, cross-checked per platform against `SHA256SUMS.txt`, and attached to the GitHub release, closing the out-of-band manual step.
 - **Linux deb update integrity**: The manifest generator now emits the `linux-deb-amd64` / `linux-deb-arm64` platform entries the deb updaters parse, so deb update commands carry the manifest sha256 and keep the `sha256sum -c` guard instead of falling back to URL guessing.
+
 ## v2.5.1 (2026-12-27, upstream)
 
 > Native apps for iPad, Android, Desktop & Steam Deck: [tailremote.com/apps](https://tailremote.com/apps/) (feedback: [#179](https://github.com/LewisOrton/tailremote/issues/179)).
