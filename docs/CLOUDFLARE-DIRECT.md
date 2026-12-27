@@ -72,7 +72,7 @@
 - WSS v2 不兼容 v1；Worker 拒绝旧版本 hello，旧 Mac 不能上线；旧持久化 Cookie 会话缺少 revision 时撤销并拒绝。LAN/Tailscale 协议不变。socket 附件记录协议版本、host epoch、ready、lastSeen，DO 重建保持同一代次。
 - logout、Cookie TTL 到期、登录挤出首先删除原 Cookie 会话并取消该 viewer 的 pending；再发送 revoke。Mac 先使该 viewer 租约失效、取消其在途、关闭真实媒体/UDP/音频 transport、排空并释放输入，再回匹配的 revoked。正常撤销只清理该 viewer。
 - Worker 最多等待确认 5s；缺失、错误或失败确认均 fail closed，断 host 并撤销其余 Cookie。logout/挤出不能确认时返回 503 `revocation-unconfirmed`，不能把消息已发送或 Cookie 已删当作媒体已停。
-- Mac 同时保有最长 60s 的短租约，截止时间为 Worker 下发的绝对时间与接收时的单调时钟期限中较早者；不能晚于 Cookie TTL。租约过期或撤销后不可原地恢复。视频/音频发送和输入队列独立检查租约，即使清理 Task 调度延迟，也不得继续投递新的媒体/输入；已经发送或播放缓冲的数据无法追回。真实 transport 由到期 Task 收尾。
+- Mac 同时保有最长 60s 的短租约，截止时间为 Worker 下发的绝对时间与接收时的单调时钟期限中较早者；不能晚于 Cookie TTL。租约过期或撤销后不可原地恢复。视频/音频发送和输入队列独立检查租约，即使清理 Task 调度延迟，也不得继续投递新的媒体/输入；已经发送或播放缓冲的数据无法追回。输入队列还独立定时释放按住的键/鼠标，不依赖 MainActor；真实 transport 由到期 Task 收尾。
 - 因此不能承诺断网瞬间停控：正常撤销等 Mac 确认；通知丢失时，在本机可信时钟正常的前提下，以最后有效短租约的截止时间为界（单次最多 60s），而非 30 分钟 Cookie TTL。OS 调度、已有传输/播放缓冲不是硬实时保证。手动关闭云模式或退出 App 会主动结束所有 cloud transport。
 - 每个 HTTP 中继绑定原 token、不可变 session revision、原 host socket/epoch。续期/读 body/收响应/写绑定等异步边界后重验；被撤销或跨 host 代次的请求返回 401，不转发、不绑定、不返回 SDP。原生路由持有同一租约对象，在协商前、准备 capture 和协商后重验，迟到或不合作的协商不得复活会话。
 

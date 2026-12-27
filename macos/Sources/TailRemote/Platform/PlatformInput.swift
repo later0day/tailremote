@@ -102,9 +102,30 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     private var _stopped = false
     var cloudLease: CloudflareViewerLease? {
         get { stopLock.withLock { _cloudLease } }
-        set { stopLock.withLock { _cloudLease = newValue } }
+        set {
+            stopLock.withLock { _cloudLease = newValue }
+            Self.enqueue { [weak self] in
+                guard let self else { return }
+                self.cloudExpiry?.cancel()
+                if let lease = newValue { self.watchCloudExpiry(lease) }
+            }
+        }
     }
     private var _cloudLease: CloudflareViewerLease?
+    // Input-queue timer also releases held keys/buttons if the MainActor
+    // cannot run the media cleanup task at the authorization deadline.
+    private var cloudExpiry: DispatchWorkItem?
+
+    private func watchCloudExpiry(_ lease: CloudflareViewerLease) {
+        guard cloudLease === lease else { return }
+        guard !stopped, lease.isValid else { stopAndDrain(); return }
+        let expiry = DispatchWorkItem { [weak self, weak lease] in
+            guard let self, let lease, self.cloudLease === lease else { return }
+            self.watchCloudExpiry(lease) // renewals keep the same authority object
+        }
+        cloudExpiry = expiry
+        Self.queue.asyncAfter(deadline: .now() + lease.remaining, execute: expiry)
+    }
     var stopped: Bool {
         get { stopLock.withLock { _stopped } }
         set { stopLock.withLock { _stopped = newValue } }
@@ -186,6 +207,8 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     func stopAndDrain() {
         stopped = true
         Self.perform {
+            cloudExpiry?.cancel()
+            cloudExpiry = nil
             textFocus.cancel()
             releaseHeldOnQueue()
         }

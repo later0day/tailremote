@@ -78,6 +78,21 @@ final class CloudflareRelayTests: XCTestCase {
         XCTAssertTrue(input.stopped)
     }
 
+    @MainActor
+    func testLeaseExpiryReleasesHeldInputEvenWhileMainActorIsBlocked() {
+        let released = DispatchSemaphore(value: 0)
+        let input = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 100, height: 100)) { event in
+            if event.type == .leftMouseUp { released.signal() }
+        }
+        input.cloudLease = CloudflareViewerLease(expiresAt: Date().timeIntervalSince1970 * 1000 + 50, ttlMs: 50)
+        input.handleDirect(Data([0x02, 0, 0, 0, 128, 0, 128, 0, 0, 0, 0]))
+        // Deliberately block MainActor. Only the production input queue's
+        // independent expiry timer can release this held button.
+        XCTAssertEqual(released.wait(timeout: .now() + 1), .success)
+        XCTAssertTrue(input.stopped)
+        input.stopAndDrain()
+    }
+
     func testWorkerURLDerivesWSSForHTTPS() {
         let config = CloudflareRelayConfig(enabled: true, workerURL: "https://tr.example.workers.dev")
         XCTAssertEqual(config.websocketURL()?.absoluteString, "wss://tr.example.workers.dev/api/relay/host")
