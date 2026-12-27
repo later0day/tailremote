@@ -33,3 +33,61 @@ Alma 本地预览已打开登录页并显示中文密码输入。截图：`/priv
 历史失败日志原样保留：初始 Swift 25 XCTest 有 16 次失败、2 跳过；最初 Worker 测试入口与断线预期不正确。收尾全量发现系统返回空显示器名称，已在生产枚举代码补回退；网页 smoke 发现密码框无障碍属性缺失，已修复，保留原断言。一次 Release 与源修复重叠被 Swift 拒绝，稳定后重新构建通过。最终结果以上表指定日志为准。
 
 本轮没有证明公网 IPv6 UDP 入站、手机运营商网络或跨网媒体成功。仍需部署后由手机关闭 Wi-Fi 验证画面、声音、键鼠与重连；GUA/IPv6 出站可用不等同于入站可达，不推断线路省市。没有真实账号或手机不影响本轮本地验收完成。
+
+
+## 2026-12-28：P1 修复、真实部署与当前验收边界
+
+本节是后续生产阶段记录；上方的“未部署”描述是此前本地阶段的历史，不代表当前状态。**画面、声音、键鼠和手机跨网仍未验收**，不能把以下信令/API 成功表述为公网媒体成功。
+
+### 收敛与修复
+
+初次复核漏掉 viewer 撤销不终止 P2P、未完成 body 跨 session/host 代次两处 P1。发现后已执行 `cloudflare off` 并退出本轮真实 App，确保进程的媒体/输入结束（此前未发起媒体），再通过 Cloudflare API 关闭这个新服务的 workers.dev 和预览入口；公开页当时实测 404。没有关闭其它服务或改 DNS/网络/隐私权限。
+
+- `dc7cf83ae9436845ea66c31ab0814f94cea25636`：WSS v2 撤销/确认、原会话 revision 与 host epoch 栅栏、短租约、真实 transport/input 清理及回归；v1 host 不能 ready。
+- `e194b65511f92d9b485c4fdcac0fc98616237e77`：真实运行发现旧模式会在无 Tailscale、无显式 LAN 设置时自动开放 LAN。已结束该实例并恢复本轮自动写入的 LAN 子树；Cloud-only 启动抑制这个默认，保留用户显式 LAN 设置。
+- `962447138e06cc2a880efc4d3a5550174ed87678`：真实权限布尔值经 Mac→白名单快照→实际页面传递；回归要求页面通过门槛并发送真正的浏览器 SDP offer，而非仅调用 API。
+- `e65b308ac586fedea267e5e226ec172733c6dac5`：输入队列独立到期释放按住的键/鼠标，即使 MainActor 被阻塞；有真实事件 sink + 阻塞主 actor 的回归。
+
+正常 logout、TTL、登录挤出仅结束对应 viewer 的真实 session/transport/input 并取消在途，Mac 完成后才 ack。无法确认最多等 5s，返回 503 `revocation-unconfirmed` 并断 host；Cookie 仍失效。不能只把发消息或删 Cookie 当作停控。通知失联时，可信时钟/正常调度下，最后有效租约最长 60s；媒体/输入热路径独立拒绝过期授权，输入队列定时释放 held 状态，主 actor 收尾 transport。已有网络/播放缓冲无法追回，不承诺硬实时或绝对安全。
+
+### 最终本地证据
+
+原始退出码由 subprocess 直接保存，不用管道尾部或 Swift Testing 的 0 tests 判通过。隔离 `TAILREMOTE_SETTINGS_PATH`，仅使用合成测试秘密。以下路径均是本机受限验收目录内文件。
+
+| 检查 | 实际命令/范围 | 结果 | 原始日志 |
+|---|---|---|---|
+| 最终 Swift 全量 | `swift test --disable-sandbox --cache-path /private/tmp/tailremote-cf-20261228/spm-cache --package-path macos --filter HostHTTPServerTests` | exit 0；270 XCTest，0 失败、0 skip | `/private/tmp/tailremote-cf-production-20261228/swift-all-1798405566885503000.log` |
+| 最终 Worker | `node --test workers/test/relay.test.mjs` | exit 0；32，0 失败/skip | `/private/tmp/tailremote-cf-production-20261228/worker-1798405568023747000.log` |
+| 真正页面→workerd→Swift | `--filter CloudflareWorkerdTests`；Cookie、页面实际发 SDP、8 类 API 检查 | exit 0；1 XCTest；handler 隔离，非媒体证明 | `/private/tmp/tailremote-cf-production-20261228/swift-workerd-1798404882135677000.log` |
+| 默认 LAN / IPv6 | `--filter 'DirectShortTokenTests|DirectIPv6Tests|DirectBonjourTests|DirectSameDeviceTests'` | exit 0；38 XCTest | `/private/tmp/tailremote-cf-production-20261228/swift-direct-1798404556796101000.log` |
+| 租约/输入定向 | `--filter CloudflareRelayTests`，含阻塞 MainActor 的输入到期测试 | exit 0；16 XCTest，随后已纳入上方 270 | `/private/tmp/tailremote-cf-production-20261228/swift-codec-1798405487379572000.log` |
+| 网页适配 | `node --test tests/cloud-relay.test.mjs` | exit 0；6 | `/private/tmp/tailremote-cf-production-20261228/js-cloud-1798404838667099000.log` |
+| Minifier | `python3 scripts/minify-web.py --check` | exit 0 | `/private/tmp/tailremote-cf-production-20261228/minifier-1798404838761108000.log` |
+| 正式 App | 清除本进程失效 SDKROOT 后 `bash macos/build.sh --release`；`codesign --verify --deep --strict` | build 0 / verify 0；现有 Apple Development 签名；无 UI-test 构建 | `/private/tmp/tailremote-cf-production-20261228/app-build-1798405703328983000.log` |
+| 部署包 | 锁定 Wrangler `deploy --dry-run --config workers/wrangler.toml --minify --upload-source-maps=false --outdir <受限临时目录>` | exit 0；ASSETS 已绑定；36 静态文件；无测试 handler/测试凭据/绝对本机路径命中；不上传 sourcemap | `/private/tmp/tailremote-cf-production-20261228/dry-run.log` |
+
+真实 workerd 用可观察的未完成 HTTP chunked body 固定时序，分别跨 logout、host 替换后补齐 body，旧请求均 401，新 host 未收到旧 offer；迟到 SDP 不返回/不绑定。另覆盖错/缺 ack、旧 host 的 ack 不能移交新 host、旧存储 Cookie fail closed、DO 真休眠重建。Swift 新增的 7 个 registry 集成用真正的 Worker/客户端/MediaEngine/TailRTCSession/input，viewer 不主动关 RTC，检查 owner 清理、有效 B 保留、通知失败/断线、TTL、挤出与不合作的迟到协商；仅媒体协商/capture 隔离系统权限。
+
+保留了时间戳稳定阶段的原始失败及成功日志（例如 `swift-all-1798404013881746000.log` 中旧 v1 断言失败，以及 `swift-workerd-1798404826891776000.log` 中空 displays fixture 导致页面未发 offer）。早期固定名的首轮 Worker 29/26/3 失败日志曾被覆盖，工具记录 exit 1；不把它算验收证据，之后改为唯一时间戳保存。没有删除关键断言或 skip，也未通过延长 sleep 掩盖失败。
+
+### 真实 Cloudflare 与 Mac
+
+- 目标：https://tailremote-relay.komorebirrr.workers.dev。SQLite DO `RelayState`，没有自定义域名/DNS/付费计划变更。OAuth + 锁定 Wrangler，双 Secret 为独立 OS 安全随机值，私有 0600 文件/本机钥匙串保护，JSON 仅经 stdin 上传；Git/参数/URL/日志/localStorage 无生产秘密。未展示任何密钥片段。
+- 当前 Worker 版本：`f7e7689d-2e8b-48a6-93ff-fe39e6d4d9e2`，Cloudflare 返回 100% 流量；部署源 `9624471`，后续 `e65b308` 只改原生输入清理。`preview_urls=false`；Cloudflare API 确认预览关闭，旧版本 URL 探测 404。部署收据 `/private/tmp/tailremote-cf-production-20261228/final-deployment.json`。
+- 24 项低量生产探测全通过：页/config 200；匿名 status/offer/action 与缺/错 host Bearer、viewer 冒充 host、host 冒充 viewer 401；外 Origin 403；错误 JSON 类型 400；管理/更新/peers/clipboard/代理/测试入口 404；Cookie 标志齐全。host 离线时 logout 返回未确认 503，旧 Cookie 后续 401。未做生产压力/尺寸攻击。证据 `/private/tmp/tailremote-cf-production-20261228/repair-security-probes-1798405081421799000.json`。
+- 最初 Python 默认 UA 的 403/1010 来自边缘检查，不算应用鉴权通过；使用明确的测试客户端 UA 后重测，未改 Cloudflare 安全规则。
+- 真正 Chromium→真实 Worker→真实 Mac：登录 200，HttpOnly Cookie 对 JS 不可见，host-status 200/online=true，真实权限 false 显示录屏前置提示；没有 offer/PC/画面/音频/输入。logout 等 Mac ack 后 200，旧 Cookie 401。证据 `/private/tmp/tailremote-cf-production-20261228/production-browser-1798405164193489000.json`。该次是生产 handler，无隔离 handler。
+- 一次受控断线测试：在真实媒体计数为 0 时，以合法 host 身份建立短暂 WSS，只 ping 不 hello、无 handler；原 Mac 被替换后真实自动经历 connected→reconnecting→connecting→connected，原 t 的 pong 正确。不是模拟 Mac/Worker，也不是媒体成功。证据 `/private/tmp/tailremote-cf-production-20261228/production-reconnect.json`。
+- 最终 App 路径：`macos/.build/TailRemote.app`，bundle `com.reddawn.tailremote`。观察时云模式 connected；LAN enabled/listening 都 false，只有 1 个 loopback TCP listener；媒体会话 0；录屏/辅助功能均 false。私有 key 文件 0600。HTTPS Date 与本机时钟样本差约 0.97 秒，仅是该时点样本。证据 `/private/tmp/tailremote-cf-production-20261228/final-runtime.json`。未登录/安装 Tailscale，没有改路由器、防火墙或 TCC。
+- 原生主窗口的“离线/尚未安装 Tailscale”属于旧设备发现 UI，不代表 cloud WSS 状态；本模式不需要安装 Tailscale，以 `cloudflare status` 及认证网页 host-status 为准。
+
+最后复核另外扫描了 95 个功能差异、网页、ignored Wrangler 产物与最终 App 文件，未命中生产双 Secret（`/private/tmp/tailremote-cf-production-20261228/workspace-secret-scan.json`）。最终全量日志中没有 XCTest skipped case。最后一次只读账号 metadata helper 返回 `account_read: failed`（无可定位的 HTTP code，不能因进程 exit 0 算通过）；没有据此改登录或账号设置。上面的版本/100%/预览状态来自部署后成功 API 收据，真实公开 API/WSS 随后仍通过；不把失败的重复核对算新证据。
+
+### 本人操作与关闭
+
+1. 在真实 TailRemote 的“去授权”进入系统设置，亲自为这个 App 打开“屏幕与系统音频录制”和“辅助功能”。系统要求时退出并重新打开同一个签名 bundle；不写 TCC 数据库、不借其它进程权限。权限未授予前，不绕过页面门槛。
+2. 钥匙串访问中搜索 `TailRemote Cloudflare Direct Viewer (20261228)`，本人解锁后安全输入网页/手机密码框。不要贴聊天，不生成带密码的 URL/二维码，不将它作为附件或普通 workspace 文件。Alma 侧栏已打开真实 URL。
+3. 手机关闭 Wi-Fi，用移动网络登录；再验证选中的 IPv6 non-relay candidate pair、持续画面/声音/键鼠和断网重连。本机 same-network、GUA 或 IPv6 出站、WSS 在线均不能替代这些验收。
+4. 立即停云：在仓库运行 `macos/.build/TailRemote.app/Contents/MacOS/TailRemote cloudflare off`，会停 WSS/重连并清理 cloud 会话和输入；需要时再退出 App。停云后，legacy LAN 默认在无显式设置且下次重启时仍可能生效；如要关闭所有远控，另外显式关闭 LAN 或保持 App 退出。轮换时先停云/结束 P2P，再轮换 Worker 双 Secret 并安全更新本机 host key、钥匙串 viewer 项；仅轮换或删 Cookie 不足以追溯结束旧 P2P。也可只禁用这个测试服务的 workers.dev/preview 入口。
+
+本轮均为本地逻辑提交，没有 push、PR 更新、merge、tag/release，也没有开通或升级付费计划。最初用户 settings/本轮自动 LAN 差异在本机私有恢复目录保留；不向仓库或对外 artifact 交付其内容。
