@@ -313,6 +313,37 @@ actor TailHTTPServer {
     }
 }
 
+/// Completes a Network.framework operation once, even if cancellation precedes
+/// continuation installation or its callback arrives after the task has unwound.
+private final class HTTPPendingIO<Value: Sendable>: @unchecked Sendable {
+    private struct State {
+        var continuation: CheckedContinuation<Value, Error>?
+        var result: Result<Value, Error>?
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func install(_ continuation: CheckedContinuation<Value, Error>) -> Bool {
+        let result = state.withLock { s -> Result<Value, Error>? in
+            if let result = s.result { return result }
+            s.continuation = continuation
+            return nil as Result<Value, Error>?
+        }
+        if let result { continuation.resume(with: result); return false }
+        return true
+    }
+
+    func finish(_ result: Result<Value, Error>) {
+        let continuation = state.withLock { s -> CheckedContinuation<Value, Error>? in
+            guard s.result == nil else { return nil }
+            s.result = result
+            let continuation = s.continuation
+            s.continuation = nil
+            return continuation
+        }
+        continuation?.resume(with: result)
+    }
+}
+
 /// Each connection has one task and one pull consumer; buffered bytes survive request boundaries.
 final class TailHTTPConnection: @unchecked Sendable {
     private static let crlf = "\r\n".data(using: .utf8)!
@@ -341,14 +372,31 @@ final class TailHTTPConnection: @unchecked Sendable {
         timer.setEventHandler { connection.cancel() }
         timer.activate()
     }
+    private func performIO<Value: Sendable>(
+        _ start: (@escaping @Sendable (Result<Value, Error>) -> Void) -> Void
+    ) async throws -> Value {
+        let pending = HTTPPendingIO<Value>()
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                guard pending.install(continuation) else { return }
+                start { pending.finish($0) }
+            }
+        } onCancel: {
+            // A stalled send's contentProcessed callback need not arrive promptly
+            // after .failed/.cancelled. Release the task's resources immediately.
+            pending.finish(.failure(CancellationError()))
+            self.connection.cancel()
+        }
+    }
     private func receive() async throws {
         guard !eof else { throw FramingError(status: 400) }
         if timeout > 0 { timer.schedule(deadline: .now() + timeout) }
-        let (data, complete): (Data?, Bool) = try await withCheckedThrowingContinuation { continuation in
+        defer { timer.schedule(deadline: .distantFuture) }
+        let (data, complete): (Data?, Bool) = try await performIO { finish in
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, complete, error in
-                self.timer.schedule(deadline: .distantFuture)
-                if let error { continuation.resume(throwing: error) }
-                else { continuation.resume(returning: (data, complete)) }
+                if let error { finish(.failure(error)) }
+                else { finish(.success((data, complete))) }
             }
         }
         if let data, !data.isEmpty {
@@ -564,10 +612,10 @@ final class TailHTTPConnection: @unchecked Sendable {
     }
     private func send(_ data: Data) async throws {
         if timeout > 0 { timer.schedule(deadline: .now() + timeout) }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        defer { timer.schedule(deadline: .distantFuture) }
+        let _: Void = try await performIO { finish in
             connection.send(content: data, completion: .contentProcessed { error in
-                self.timer.schedule(deadline: .distantFuture)
-                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+                if let error { finish(.failure(error)) } else { finish(.success(())) }
             })
         }
     }
@@ -575,21 +623,22 @@ final class TailHTTPConnection: @unchecked Sendable {
         // RFC 9112 §9.6: send TCP FIN and briefly drain unread request bytes.
         timer.schedule(deadline: .now() + 2.0)
         defer { timer.schedule(deadline: .distantFuture) }
-        let finSent: Bool = await withCheckedContinuation { continuation in
+        let finSent: Bool = (try? await performIO { finish in
             connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { error in
-                continuation.resume(returning: error == nil)
+                finish(.success(error == nil))
             })
-        }
+        }) ?? false
         guard finSent, !eof else { return }
         var drained = 0
         let maxDrain = 2 * 1024 * 1024
         while drained < maxDrain {
-            let (count, complete): (Int, Bool) = await withCheckedContinuation { continuation in
+            guard let result: (Int, Bool) = try? await performIO({ finish in
                 connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, complete, error in
-                    if error != nil { continuation.resume(returning: (0, true)) }
-                    else { continuation.resume(returning: (data?.count ?? 0, complete)) }
+                    if error != nil { finish(.success((0, true))) }
+                    else { finish(.success((data?.count ?? 0, complete))) }
                 }
-            }
+            }) else { break }
+            let (count, complete) = result
             drained += count
             if complete || count == 0 { break }
         }
@@ -626,6 +675,7 @@ final class TailHTTPConnection: @unchecked Sendable {
         if let file = response.file {
             var remaining = file.count
             while remaining > 0 {
+                try Task.checkCancellation()
                 let count = min(65536, remaining)
                 let chunk = try await HTTPFileIO.run { try file.handle.read(upToCount: count) }
                 guard let data = chunk, !data.isEmpty else { throw FramingError(status: 500) }

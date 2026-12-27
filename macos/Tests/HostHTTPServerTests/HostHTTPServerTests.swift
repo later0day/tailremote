@@ -685,6 +685,14 @@ final class HostHTTPServerTests: XCTestCase {
     }
 
     func testStalledDownloadAllowsOtherConnectionsAndReleasesFile() async throws {
+        try await checkStalledDownloadRelease(stopServer: false)
+    }
+
+    func testStoppingServerReleasesStalledDownload() async throws {
+        try await checkStalledDownloadRelease(stopServer: true)
+    }
+
+    private func checkStalledDownloadRelease(stopServer: Bool) async throws {
         let file = root.appendingPathComponent("download.bin")
         FileManager.default.createFile(atPath: file.path, contents: nil)
         let handle = try FileHandle(forWritingTo: file)
@@ -717,17 +725,22 @@ final class HostHTTPServerTests: XCTestCase {
         XCTAssertEqual(try request("/api/status").status, 200)
         XCTAssertLessThan(Date().timeIntervalSince(start), 2)
         XCTAssertEqual(openTransfers(), 1, "download must remain stalled while status completes")
-        client.close(reset: true)
-        // NWConnection does not surface a send callback after a TCP RST, so the file
-        // descriptor closes only when the connection eventually unwinds (idle timer
-        // or queue drain). Poll up to 30s — the fast path still exits in milliseconds
-        // because openTransfers() hits 0 immediately on healthy teardown.
-        for _ in 0..<3000 {
+        if stopServer {
+            let stopped = expectation(description: "server stops with a blocked download")
+            let instance = server!
+            Task { await instance.stop(); stopped.fulfill() }
+            await fulfillment(of: [stopped], timeout: 2)
+        } else {
+            client.close(reset: true)
+        }
+        // Cancellation must release the file without waiting for the 300s idle
+        // timeout or Network.framework's stalled contentProcessed callback.
+        for _ in 0..<200 {
             if openTransfers() == 0 { break }
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(openTransfers(), 0)
-        XCTAssertEqual(try request("/api/status").status, 200)
+        if !stopServer { XCTAssertEqual(try request("/api/status").status, 200) }
     }
 
     func testTwentyConcurrentMixedRequests() async throws {
