@@ -3,7 +3,19 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { relayPath, relayIceServers, cloudStatusToHost } from '../web/cloud.js';
+import { directConnectivityDiagnostic, relayPath, relayIceServers, cloudStatusToHost } from '../web/cloud.js';
+
+test('direct diagnostics count actual answer candidates without exposing addresses or confusing missing stats with missing SDP', () => {
+  const pc = { iceConnectionState: 'failed', remoteDescription: { sdp:
+    'a=candidate:1 1 udp 2122260223 2600::42 9000 typ host\r\n' +
+    'a=candidate:s1 1 udp 1694498815 192.0.2.1 9001 typ srflx raddr 10.0.0.1 rport 9000\r\n' },
+    getReceivers: () => [] };
+  assert.deepEqual(directConnectivityDiagnostic(pc), { remoteDescription: true, ipv6Host: 1, ipv4Srflx: 1,
+    other: 0, stage: 'candidate_checks_or_udp_unreachable' });
+  pc.getReceivers = () => [{ transport: { state: 'failed' } }];
+  assert.equal(directConnectivityDiagnostic(pc).stage, 'dtls_failed');
+  assert.equal(directConnectivityDiagnostic({}).stage, 'remote_description_missing');
+});
 
 test('relayPath maps whitelisted native endpoints to relay endpoints', () => {
   assert.equal(relayPath('/api/status'), '/api/relay/host-status');

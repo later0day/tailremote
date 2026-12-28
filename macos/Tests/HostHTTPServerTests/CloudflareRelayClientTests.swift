@@ -62,14 +62,20 @@ final class CloudflareRelayClientTests: XCTestCase {
     }
 
     @MainActor
-    private func isolatedHost() -> HostController {
+    private func isolatedHost(noCandidates: Bool = false) -> HostController {
         let displays = PlatformDisplays()
         displays.displayResolver = { $0 == "fixture" ? 42 : nil }
         let media = MediaEngine(backend: TailRTCBackend(useSystemAudioCapture: false),
-            offerNegotiator: { _, options, _ in
+            offerNegotiator: { transport, options, _ in
                 // Exercise the real registry and ownership path; screen/audio
                 // capture and SDP negotiation are outside this fixture.
                 XCTAssertTrue(options.direct)
+                XCTAssertTrue(options.cloudDirect)
+                if noCandidates {
+                    XCTAssertTrue(options.hostIPs.isEmpty)
+                    transport.cloudSTUNResolver = { [] }
+                    return try await transport.negotiateOffer(options, onNegotiated: nil)
+                }
                 XCTAssertEqual(options.hostIPs, ["2600:1700:1c00:8f00::42"])
                 await Task.yield()
                 return MediaTransportAnswerResult(sdp: "isolated-answer",
@@ -279,20 +285,19 @@ final class CloudflareRelayClientTests: XCTestCase {
     // MARK: - Deterministic no-GUA failure
 
     @MainActor
-    func testCloudflareOfferFailsCleanlyWithoutPublicIPv6() async throws {
-        // The controller's IPv6 provider is injected empty: the offer must
-        // fail with 503, deterministically, regardless of this machine's
-        // live network, and no media session may be created.
-        let host = isolatedHost()
+    func testCloudflareOfferFailsCleanlyWithoutIPv6OrIPv4Mapping() async throws {
+        // Both sources are injected unavailable, but execute real negotiation
+        // and registry cleanup. IPv6 absence alone no longer rejects an offer.
+        let host = isolatedHost(noCandidates: true)
         host.cloudflareIPv6Provider = { [] }
         let lease = grant(host, "viewer-A")
         let request = CloudflareRelayRequest(
             rid: "r9", viewerId: "viewer-A", method: "POST", path: "/api/offer",
-            body: ["sdp": CloudSampleSDP.text, "displayID": "main", "fps": 30, "audio": false], lease: lease
+            body: ["sdp": CloudSampleSDP.text, "displayID": "fixture", "fps": 30, "audio": false], lease: lease
         )
         let response = await CloudflareRelayRouter.handle(request, host: host)
         XCTAssertEqual(response.status, 503)
-        XCTAssertEqual(response.error, "No public IPv6 address is available on this Mac. Cloudflare Direct cannot connect without one.")
+        XCTAssertEqual(response.error, "Direct connection unavailable: no usable public IPv6; IPv4 gathering failed (DNS resolution failed). No relay is configured.")
         XCTAssertNil(response.body?["sessionID"])
         XCTAssertEqual(host.media.sessionCount, 0, "no media session may be created without candidates")
         await host.stopCloudflareRelayPublic()

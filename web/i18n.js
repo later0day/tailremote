@@ -88,7 +88,7 @@ const EN_DICT = {
   "cloud.hostOffline": "Waiting for your Mac to connect…",
   "cloud.hostOfflineSub": "Open TailRemote on your Mac and enable Cloudflare Direct.",
   "cloud.iceFailed": "Direct connection unreachable.",
-  "cloud.iceFailedSub": "Cloudflare Direct has no relay fallback. A direct IPv6 route between this browser and your Mac is required (check IPv6/firewall/NAT).",
+  "cloud.iceFailedSub": "Cloudflare Direct tries IPv6 first, then IPv4 P2P when available. UDP filtering or incompatible NAT can prevent both paths. No relay is configured.",
   "cloud.unsupported": "Not available in Cloudflare mode.",
   "toolbar.aria": "Desktop controls",
   "toolbar.pin": "Pin toolbar",

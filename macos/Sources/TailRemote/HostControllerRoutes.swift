@@ -233,16 +233,12 @@ extension HostController {
         }
         do {
             let cloudCandidates = req.cloudViewer != nil ? cloudflareIPv6Provider() : nil
-            if cloudCandidates?.isEmpty == true {
-                throw PlatformError("No public IPv6 address is available on this Mac. Cloudflare Direct cannot connect without one.", status: 503)
-            }
             let parsed = try parseOffer(req)
             let hostIPs: [String]
             let viewer: TSAccess.Node?
             if req.cloudViewer != nil {
-                // Cloudflare Direct: public IPv6 GUA host candidates only,
-                // from the controller's provider (injectable for tests).
-                // No IPv4 fallback, no srflx forgery, no TURN (protocol §7).
+                // Only usable GUA host candidates. The transport gathers IPv4
+                // srflx on its media socket; never publish LAN IPv4 as public.
                 hostIPs = cloudCandidates ?? []
                 viewer = nil
             } else if req.direct {

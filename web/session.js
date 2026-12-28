@@ -1,6 +1,6 @@
 import { codecName, createHevcFallbackTracker, createJitterBufferController, hasMain10HEVC, shouldPreferHdr, setViewerOffer, sortVideoCodecs, supportsEfficientHEVC } from './codec.js';
 import { api, getClientId } from './api.js';
-import { cloudMode, relayIceServers } from './cloud.js';
+import { cloudMode, directConnectivityDiagnostic, relayIceServers } from './cloud.js';
 import { resolveOfferMaxSize } from './display-mode.js';
 import { t } from './i18n.js';
 import { inputSender } from './input.js';
@@ -593,11 +593,10 @@ export function initSession({
             video.pause();
             video.srcObject = null;
             if (cloud) {
-              // Cloudflare Direct has no relay fallback: an ICE failure is a
-              // definitive "direct path unreachable" outcome, shown as such.
+              const directDiag = directConnectivityDiagnostic(pc);
               ov()?.showConnection(t('cloud.iceFailed'), true, {
                 context: 'WebRTC session (cloud)',
-                error: `Direct ICE failed (ice=${pc.iceConnectionState || 'unknown'}); no relay fallback in Cloudflare Direct mode`,
+                error: `Direct connection failed (ice=${pc.iceConnectionState || 'unknown'}, stage=${directDiag.stage}, answer=${directDiag.remoteDescription ? 'set' : 'missing'}, IPv6-host=${directDiag.ipv6Host}, IPv4-srflx=${directDiag.ipv4Srflx}); no relay fallback`,
               });
               $('connectionSub').textContent = t('cloud.iceFailedSub');
               $('connectionSub').hidden = false;

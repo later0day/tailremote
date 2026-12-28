@@ -158,6 +158,25 @@ typedef struct tailrtc_sdp_offer_s {
     size_t candidate_count;
 } tailrtc_sdp_offer_t;
 
+typedef struct tailrtc_srflx_candidate_s {
+    char ip[16];
+    uint16_t port;
+    char related_ip[16];
+    uint16_t related_port;
+} tailrtc_srflx_candidate_t;
+
+#define TAILRTC_MAX_STUN_SERVERS 2
+
+typedef struct tailrtc_gather_transaction_s {
+    struct sockaddr_storage server;
+    socklen_t server_len;
+    uint8_t id[12];
+    char related_ip[16];
+    unsigned attempts;
+    uint64_t next_send_ms;
+    int complete;
+} tailrtc_gather_transaction_t;
+
 typedef struct tailrtc_sdp_answer_params_s {
     const tailrtc_sdp_offer_t *offer;
     const char *local_ufrag;
@@ -173,6 +192,8 @@ typedef struct tailrtc_sdp_answer_params_s {
     uint16_t local_port;
     const char *const *host_ips;
     size_t host_ip_count;
+    const tailrtc_srflx_candidate_t *srflx;
+    size_t srflx_count;
 } tailrtc_sdp_answer_params_t;
 
 int tailrtc_sdp_parse_offer(const char *sdp, tailrtc_sdp_offer_t *out);
@@ -512,6 +533,18 @@ struct tailrtc_s {
     int wake_pipe[2];
 #endif
     _Atomic int tailscale_only;
+    _Atomic int offer_ready;
+    /* Gather fields are protected by stats_lock, including cancellation. */
+    _Atomic int gather_state;
+    tailrtc_gather_transaction_t gather_txs[TAILRTC_MAX_STUN_SERVERS];
+    size_t gather_tx_count;
+    uint64_t gather_deadline_ms;
+    _Atomic uint64_t gather_keepalive_at_ms;
+    tailrtc_srflx_candidate_t srflx[TAILRTC_MAX_STUN_SERVERS];
+    size_t srflx_count;
+    uint32_t ipv6_head_start_ms;
+    uint64_t ipv6_prefer_until_ms; /* published with offer_ready, I/O reads only */
+    _Atomic int selected_address_family;
 
     char local_ufrag[16];
     char local_pwd[32];
@@ -604,6 +637,7 @@ struct tailrtc_s {
     _Atomic int ice_connected;
     _Atomic int dtls_connected;
     _Atomic int dtls_failed;
+    _Atomic int failure_reason;
     _Atomic int disconnected_notified;
     _Atomic uint64_t last_kf_req_ms;
     _Atomic int slab_kf_pending;
@@ -664,6 +698,12 @@ int tailrtc_fire_request_keyframe(tailrtc_t *rtc);
 uint32_t tailrtc_video_frame_packet_count(const tailrtc_rtp_sender_t *sender,
                                           const tailrtc_video_frame_t *frame);
 int tailrtc_transport_start_io(tailrtc_t *rtc);
+void tailrtc_gather_tick(tailrtc_t *rtc, uint64_t now_ms);
+int tailrtc_gather_handle_packet(tailrtc_t *rtc, const uint8_t *pkt, size_t len,
+                                 const struct sockaddr_storage *from);
+int tailrtc_stun_parse_mapping(const uint8_t *pkt, size_t len,
+                               const uint8_t tx_id[12], struct sockaddr_in *mapped);
+int tailrtc_peer_is_ipv6(const struct sockaddr_storage *peer);
 
 /* Media TX/RX, pacer, NACK/RTX, RTCP (tailrtc_media.c) */
 int tailrtc_maybe_send_rtcp_sr(tailrtc_t *rtc);

@@ -97,6 +97,18 @@ static int sockaddr_eq_storage(const struct sockaddr_storage *a, const struct so
     return tailrtc_sockaddr_eq((const struct sockaddr *)a, (const struct sockaddr *)b);
 }
 
+int tailrtc_peer_is_ipv6(const struct sockaddr_storage *peer)
+{
+    return peer->ss_family == AF_INET6 &&
+        !IN6_IS_ADDR_V4MAPPED(&((const struct sockaddr_in6 *)peer)->sin6_addr);
+}
+
+static int defer_ipv4_check(const tailrtc_t *rtc, const struct sockaddr_storage *peer)
+{
+    return !tailrtc_peer_is_ipv6(peer) && tailrtc_now_ms() < rtc->ipv6_prefer_until_ms &&
+        !atomic_load_explicit(&rtc->dtls_connected, memory_order_acquire);
+}
+
 static int set_active_peer(tailrtc_t *rtc, const struct sockaddr_storage *peer, socklen_t peer_len)
 {
     if (!rtc || !peer || peer_len == 0) {
@@ -110,6 +122,7 @@ static int set_active_peer(tailrtc_t *rtc, const struct sockaddr_storage *peer, 
     rtc->remote_addr = *peer;
     rtc->remote_addr_len = peer_len;
     rtc->has_remote_addr = 1;
+    atomic_store_explicit(&rtc->selected_address_family, tailrtc_peer_is_ipv6(peer) ? 6 : 4, memory_order_release);
     if (peer_changed && !atomic_load_explicit(&rtc->dtls_connected, memory_order_acquire)) {
         tailrtc_mutex_lock(&rtc->stats_lock);
         rtc->rtt_ms = 0.0;
@@ -268,8 +281,11 @@ int tailrtc_fire_request_keyframe(tailrtc_t *rtc)
     return 0;
 }
 
-static void notify_disconnected_once(tailrtc_t *rtc)
+static void notify_disconnected_once(tailrtc_t *rtc, tailrtc_failure_reason_t reason)
 {
+    int no_reason = TAILRTC_FAILURE_NONE;
+    (void)atomic_compare_exchange_strong_explicit(&rtc->failure_reason, &no_reason, reason,
+        memory_order_acq_rel, memory_order_relaxed);
     atomic_store_explicit(&rtc->connected, 0, memory_order_release);
     atomic_store_explicit(&rtc->dtls_connected, 0, memory_order_release);
     atomic_store_explicit(&rtc->dtls_failed, 1, memory_order_release);
@@ -293,7 +309,7 @@ static void drain_dtls_rx(tailrtc_t *rtc)
             continue;
         }
         if (slen < 0) {
-            notify_disconnected_once(rtc);
+            notify_disconnected_once(rtc, TAILRTC_FAILURE_DTLS);
         }
         break;
     }
@@ -316,7 +332,7 @@ static void on_dtls_completed(tailrtc_t *rtc, tailrtc_srtp_keys_t *keys)
     tailrtc_srtp_t *srtp = tailrtc_srtp_create(keys);
     tailrtc_zeroize(keys, sizeof(*keys));
     if (!srtp) {
-        notify_disconnected_once(rtc);
+        notify_disconnected_once(rtc, TAILRTC_FAILURE_SRTP_INIT);
         return;
     }
 
@@ -397,6 +413,7 @@ static void send_outbound_stun_checks(tailrtc_t *rtc)
     }
 
     for (size_t i = 0; i < rtc->remote_candidate_count; i++) {
+        if (defer_ipv4_check(rtc, &rtc->remote_candidates[i])) continue;
         send_stun_check_to(rtc, &rtc->remote_candidates[i], rtc->remote_candidate_lens[i]);
     }
 }
@@ -425,7 +442,8 @@ static uint64_t compute_io_wait_us(const tailrtc_t *rtc, int tx_backpressure)
     } else if (tx_backpressure == 2) {
         wait_us = 2000ULL;
     }
-    if (rtc->sctp && atomic_load_explicit(&rtc->dtls_connected, memory_order_relaxed)) {
+    if (atomic_load_explicit(&rtc->offer_ready, memory_order_acquire) &&
+        rtc->sctp && atomic_load_explicit(&rtc->dtls_connected, memory_order_relaxed)) {
         uint64_t sctp_ms = tailrtc_sctp_next_timeout_ms(rtc->sctp, tailrtc_now_ms());
         if (sctp_ms == 0ULL) return 0ULL;
         if (sctp_ms < 15ULL && sctp_ms * 1000ULL < wait_us) wait_us = sctp_ms * 1000ULL;
@@ -508,6 +526,10 @@ static int handle_rx_stun(tailrtc_t *rtc, const uint8_t *rx_buf, size_t n,
         rtc->local_ufrag, rtc->local_pwd, rtc->offer.remote_ufrag, rtc->offer.remote_pwd,
         rtc->stun_txs, rtc->stun_tx_count, stun_resp, sizeof(stun_resp),
         &is_req, &use_cand, &is_resp, &matched_tx_idx, &stun_err);
+    /* Withhold both checks and successful responses/nomination on IPv4 during
+     * the head start. Ordering the SDP alone cannot control a browser's ICE.
+     * This never bypasses authentication and expires even if IPv6 is silent. */
+    if (defer_ipv4_check(rtc, from)) return 0;
     if (rlen > 0) {
         (void)tailrtc_sendto(rtc->sock, stun_resp, (size_t)rlen, 0,
                              (const struct sockaddr *)from, from_len);
@@ -521,7 +543,7 @@ static int handle_rx_stun(tailrtc_t *rtc, const uint8_t *rx_buf, size_t n,
     }
     if (stun_err == 403) {
         if (rtc->has_remote_addr && sockaddr_eq_storage(from, &rtc->remote_addr)) {
-            notify_disconnected_once(rtc);
+            notify_disconnected_once(rtc, TAILRTC_FAILURE_ICE_REJECTED);
             (void)tailrtc_drain_tx_slab(rtc);
             return atomic_load_explicit(&rtc->stop_flag, memory_order_acquire) ? 1 : 0;
         }
@@ -619,7 +641,7 @@ static void handle_rx_dtls(tailrtc_t *rtc, const uint8_t *rx_buf, size_t n,
     if (drc >= 0) rtc->dtls_rx_seen = 1;
     if (drc == 1) on_dtls_completed(rtc, &keys);
     else if (drc == 2) drain_dtls_rx(rtc);
-    else if (drc < 0) notify_disconnected_once(rtc);
+    else if (drc < 0) notify_disconnected_once(rtc, TAILRTC_FAILURE_DTLS);
 }
 
 static void *io_thread_main(void *arg)
@@ -661,6 +683,8 @@ static void *io_thread_main(void *arg)
                     break;
                 }
 
+                if (tailrtc_gather_handle_packet(rtc, rx_buf, (size_t)n, &raw_from)) continue;
+                if (!atomic_load_explicit(&rtc->offer_ready, memory_order_acquire)) continue;
                 if (atomic_load_explicit(&rtc->tailscale_only, memory_order_acquire) &&
                     !tailrtc_is_tailscale_sockaddr(&raw_from)) {
                     continue;
@@ -690,13 +714,15 @@ static void *io_thread_main(void *arg)
         }
 
         uint64_t now = tailrtc_now_ms();
+        tailrtc_gather_tick(rtc, now);
+        if (!atomic_load_explicit(&rtc->offer_ready, memory_order_acquire)) continue;
 
         /* RFC 7675 §5.1: 30-second STUN consent freshness — enforce BEFORE draining TX slab */
         if (atomic_load_explicit(&rtc->connected, memory_order_relaxed) &&
             rtc->last_consent_ms > 0 &&
             now > rtc->last_consent_ms &&
             (now - rtc->last_consent_ms) > 30000ULL) {
-            notify_disconnected_once(rtc);
+            notify_disconnected_once(rtc, TAILRTC_FAILURE_CONSENT);
             if (atomic_load_explicit(&rtc->stop_flag, memory_order_acquire)) {
                 break;
             }
@@ -708,7 +734,7 @@ static void *io_thread_main(void *arg)
             if (rtc->dtls) {
                 int frc = tailrtc_dtls_flush_tx(rtc->dtls);
                 if (frc < 0) {
-                    notify_disconnected_once(rtc);
+                    notify_disconnected_once(rtc, TAILRTC_FAILURE_DTLS);
                 } else if (frc > 0 && tailrtc_dtls_has_pending_rx(rtc->dtls)) {
                     drain_dtls_rx(rtc);
                 }
@@ -738,7 +764,7 @@ static void *io_thread_main(void *arg)
                 if (drc == 1) {
                     on_dtls_completed(rtc, &keys);
                 } else if (drc < 0) {
-                    notify_disconnected_once(rtc);
+                    notify_disconnected_once(rtc, TAILRTC_FAILURE_DTLS);
                 }
                 last_dtls_tick_ms = now;
             }
@@ -773,6 +799,10 @@ static DWORD WINAPI io_thread_win32(LPVOID arg)
 int tailrtc_transport_start_io(tailrtc_t *rtc)
 {
     tailrtc_mutex_lock(&rtc->send_lock);
+    if (rtc->io_thread_started) {
+        tailrtc_mutex_unlock(&rtc->send_lock);
+        return 0;
+    }
 #if defined(_WIN32)
     rtc->io_thread = CreateThread(NULL, 0, io_thread_win32, rtc, 0, &rtc->io_thread_id);
     if (!rtc->io_thread) {

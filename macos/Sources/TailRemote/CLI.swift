@@ -593,8 +593,10 @@ enum TailRemoteCLI {
         }
         let tailscaleReady = url?.isEmpty == false && networkError == nil
         let directReady = directEnabled && boolVal(direct, "listening") && !directURLs.isEmpty && direct?["error"] == nil
-        if !tailscaleReady && !directReady {
-            actions.append(rawStr(direct, "error") ?? networkError ?? "Connect Tailscale and enable HTTPS on your tailnet, or enable Direct Network (`tailremote direct on`).")
+        let cloud = dictVal(status, "cloudflare")
+        let cloudReady = boolVal(cloud, "enabled") && rawStr(cloud, "state") == "connected" && cloud?["error"] == nil
+        if !tailscaleReady && !directReady && !cloudReady {
+            actions.append(rawStr(cloud, "error") ?? rawStr(direct, "error") ?? networkError ?? "Enable Cloudflare Direct, connect Tailscale HTTPS, or enable Direct Network (`tailremote direct on`).")
         }
         if displays.isEmpty {
             actions.append("No display detected. Run `tailremote display add --width 1920 --height 1080 --hidpi` to create a virtual display.")

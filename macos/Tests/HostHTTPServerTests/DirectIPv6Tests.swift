@@ -9,6 +9,14 @@ import XCTest
 /// URL/Host formatting, and IPv4 compatibility. Deterministic: live
 /// interface enumeration is only smoke-checked, never asserted on.
 final class DirectIPv6Tests: XCTestCase {
+    func testUnusableAddressDoesNotConsumeAnyCappedSlot() {
+        var addresses = (1...4).map { iface("en0", "2600::\($0)") }
+        addresses[0].addressUsable = false // deprecated
+        addresses[1].addressUsable = false // tentative / DAD duplicate
+        addresses.append(iface("en0", "2600::5"))
+        addresses.append(iface("en0", "2600::6"))
+        XCTAssertEqual(DirectNetwork.publicIPv6Addresses(from: addresses), ["2600::3", "2600::4", "2600::5", "2600::6"])
+    }
 
     private func iface(_ name: String, _ address: String) -> DirectNetworkInterface {
         DirectNetworkInterface(name: name, address: address, label: "\(name) · \(address)")

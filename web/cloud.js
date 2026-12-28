@@ -12,6 +12,30 @@
 const CONFIG_TIMEOUT_MS = 2500;
 const STUN_URL_RE = /^stun:[A-Za-z0-9.\[\]:-]+:\d{1,5}$/;
 
+// Inspect the actual remote description separately from getStats(): missing
+// remote-candidate stats never prove that an SDP answer contained no candidates.
+// Return categories/counts only; never addresses, ICE credentials or SDP text.
+export function directConnectivityDiagnostic(pc) {
+  const sdp = pc?.remoteDescription?.sdp;
+  const result = { remoteDescription: Boolean(sdp), ipv6Host: 0, ipv4Srflx: 0, other: 0 };
+  for (const line of (sdp || '').split(/\r?\n/)) {
+    if (!line.startsWith('a=candidate:')) continue;
+    const fields = line.trim().split(/\s+/);
+    const type = fields[6] === 'typ' ? fields[7] : '';
+    if (fields[2]?.toLowerCase() !== 'udp') { result.other++; continue; }
+    if (type === 'host' && fields[4]?.includes(':')) result.ipv6Host++;
+    else if (type === 'srflx' && /^\d+\.\d+\.\d+\.\d+$/.test(fields[4] || '')) result.ipv4Srflx++;
+    else result.other++;
+  }
+  const dtls = new Set((pc?.getReceivers?.() || []).map(r => r.transport?.state).filter(Boolean));
+  if (pc?.sctp?.transport?.state) dtls.add(pc.sctp.transport.state);
+  result.stage = dtls.has('failed') ? 'dtls_failed' :
+    (!sdp ? 'remote_description_missing' :
+      (pc?.iceConnectionState === 'failed' ? 'candidate_checks_or_udp_unreachable' :
+        (pc?.iceConnectionState === 'connected' || pc?.iceConnectionState === 'completed' ? 'ice_connected' : 'ice_checking')));
+  return result;
+}
+
 let modePromise = null;
 
 // Probe the relay Worker's public config endpoint with a RAW fetch — never

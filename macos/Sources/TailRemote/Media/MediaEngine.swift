@@ -13,6 +13,7 @@ struct MediaTransportOfferOptions {
     var audio: Bool = false
     var hostIPs: [String]
     var direct: Bool = false
+    var cloudDirect: Bool = false
     var fixedBenchmarkBitrateBps: Int? = nil
 }
 
@@ -316,6 +317,7 @@ final class MediaEngine {
                 audio: audio,
                 hostIPs: hostIPs,
                 direct: direct,
+                cloudDirect: cloudLease != nil,
                 fixedBenchmarkBitrateBps: fixedRateBps
             )
             let result = try await offerNegotiator(transport, options) { [weak self] limits in
@@ -644,6 +646,9 @@ private final class ActiveSession {
             }
         }
         transport.onDisconnected = { [weak self] in
+            if let self, let category = self.transport.connectionFailureCategory {
+                self.didFail?(MediaError("Media transport stopped (\(category))."))
+            }
             self?.didFinish?()
         }
         controls.onTextFocus = { [weak self] frame in

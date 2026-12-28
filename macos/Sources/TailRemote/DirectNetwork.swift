@@ -1,4 +1,5 @@
 import Darwin
+import CTailRTC
 import Foundation
 import Security
 
@@ -98,6 +99,7 @@ struct DirectNetworkInterface: Equatable, Sendable {
     let name: String
     let address: String
     let label: String
+    var addressUsable: Bool = true
 }
 
 enum DirectNetwork {
@@ -146,6 +148,7 @@ enum DirectNetwork {
         var seen = Set<[UInt16]>()
         for iface in interfaces {
             guard candidates.count < maxPublicV6 else { break }
+            guard iface.addressUsable else { continue }
             guard !isVirtualIPv6Adapter(iface.name) else { continue }
             guard let words = parseIPv6(iface.address),
                   isPublicIPv6Words(words) else { continue }
@@ -332,7 +335,10 @@ enum DirectNetwork {
             results.append(DirectNetworkInterface(
                 name: name,
                 address: ip,
-                label: "\(name) · \(ip)"
+                label: "\(name) · \(ip)",
+                addressUsable: name.withCString { namePtr in
+                    tailrtc_ipv6_address_usable(namePtr, UnsafeRawPointer(addr).assumingMemoryBound(to: sockaddr_in6.self)) != 0
+                }
             ))
         }
 
