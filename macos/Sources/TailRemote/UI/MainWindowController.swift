@@ -101,7 +101,7 @@ final class MainWindowController: NSObject {
         NSApp.activate(ignoringOtherApps: true)
         if !uiTestMode { startPolling() }
         if shouldRefresh && !uiTestMode {
-            model.refreshPeers()
+            model.refreshSelectedTab()
         }
     }
 
@@ -124,7 +124,7 @@ final class MainWindowController: NSObject {
         }
         model.refreshLocal()
         model.refreshViewingPeers()
-        model.refreshPeers()
+        model.refreshSelectedTab()
     }
 
     @objc private func windowWillStartLiveResize(_ notification: Notification) {

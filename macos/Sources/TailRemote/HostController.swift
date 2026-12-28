@@ -43,7 +43,7 @@ final class HostController {
     var cloudflareConfig: CloudflareRelayConfig
     var cloudflareError: String?
     private var cloudflareRelay: CloudflareRelayClient?
-    private var cloudflareRevision: UInt64 = 0
+    private(set) var cloudflareRevision: UInt64 = 0
     /// Public IPv6 GUA candidate source for cloud offers. Production always
     /// `CloudflareHostCandidates.publicIPv6`; tests may substitute a
     /// deterministic source (empty → no-GUA failure) so behavior does not

@@ -68,7 +68,9 @@ struct CloudflareRelayConfig: Equatable, Sendable {
         }
         var components = URLComponents()
         components.scheme = secure ? "wss" : "ws"
-        components.host = base.host
+        // Darwin URL.host returns an unbracketed IPv6 literal, whereas
+        // URLComponents needs brackets to construct a valid authority.
+        components.host = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
         if let port = base.port { components.port = port }
         components.path = "/api/relay/host"
         return components.url

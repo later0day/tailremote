@@ -18,10 +18,65 @@ extension AppLanguage {
                     table[key] = value
                 }
             }
+            for (key, value) in cloudflareStrings[code] ?? [:] { table[key] = value }
             result[code] = table
         }
         return result
     }()
+
+    private static let cloudflareStrings: [String: [String: String]] = [
+        "en": [
+            "cloudflare.disabled": "Cloudflare is off",
+            "cloudflare.configurationNeeded": "Check the local Cloudflare configuration",
+            "cloudflare.connected": "Connected to Cloudflare",
+            "cloudflare.offline": "Cloudflare is not connected",
+            "cloudflare.connecting": "Connecting to Cloudflare…",
+            "cloudflare.reconnecting": "Reconnecting to Cloudflare…",
+            "cloudflare.badgeConnecting": "Connecting",
+            "cloudflare.badgeReconnecting": "Retrying…",
+            "cloudflare.openPage": "Open Web Page",
+            "cloudflare.menuTitle": "TailRemote · Cloudflare",
+            "cloudflare.mediaHelp": "Open this address from another device. Direct video, audio and control still require reachable IPv6.",
+            "cloudflare.enableHelp": "Configure Cloudflare Direct on this Mac to enable browser access.",
+            "cloudflare.browserAccess": "Browser Access",
+            "cloudflare.browserTitle": "Connect from another device’s browser",
+            "cloudflare.browserHelp": "Open the Cloudflare link above and enter the browser access key. Cloudflare mode does not use the Tailscale device list.",
+        ],
+        "zh-Hans": [
+            "cloudflare.disabled": "Cloudflare 未启用",
+            "cloudflare.configurationNeeded": "请检查本机 Cloudflare 配置",
+            "cloudflare.connected": "已连接 Cloudflare",
+            "cloudflare.offline": "Cloudflare 未连接",
+            "cloudflare.connecting": "正在连接 Cloudflare…",
+            "cloudflare.reconnecting": "正在重连 Cloudflare…",
+            "cloudflare.badgeConnecting": "连接中",
+            "cloudflare.badgeReconnecting": "重连中",
+            "cloudflare.openPage": "打开网页",
+            "cloudflare.menuTitle": "TailRemote · Cloudflare",
+            "cloudflare.mediaHelp": "在另一台设备打开此地址。画面、声音与控制仍需设备间 IPv6 可达。",
+            "cloudflare.enableHelp": "在本机配置 Cloudflare Direct 后即可启用浏览器入口。",
+            "cloudflare.browserAccess": "浏览器接入",
+            "cloudflare.browserTitle": "在另一台设备的浏览器中连接",
+            "cloudflare.browserHelp": "打开上方 Cloudflare 链接，输入浏览器访问密钥。Cloudflare 模式不使用 Tailscale 设备列表。",
+        ],
+        "zh-Hant": [
+            "cloudflare.disabled": "Cloudflare 未啟用",
+            "cloudflare.configurationNeeded": "請檢查本機 Cloudflare 設定",
+            "cloudflare.connected": "已連線 Cloudflare",
+            "cloudflare.offline": "Cloudflare 未連線",
+            "cloudflare.connecting": "正在連線 Cloudflare…",
+            "cloudflare.reconnecting": "正在重新連線 Cloudflare…",
+            "cloudflare.badgeConnecting": "連線中",
+            "cloudflare.badgeReconnecting": "重新連線中",
+            "cloudflare.openPage": "開啟網頁",
+            "cloudflare.menuTitle": "TailRemote · Cloudflare",
+            "cloudflare.mediaHelp": "在另一台裝置開啟此位址。畫面、聲音與控制仍需裝置間 IPv6 可達。",
+            "cloudflare.enableHelp": "在本機設定 Cloudflare Direct 後即可啟用瀏覽器入口。",
+            "cloudflare.browserAccess": "瀏覽器接入",
+            "cloudflare.browserTitle": "從另一台裝置的瀏覽器連線",
+            "cloudflare.browserHelp": "開啟上方 Cloudflare 連結，輸入瀏覽器存取密鑰。Cloudflare 模式不使用 Tailscale 裝置列表。",
+        ],
+    ]
 
     // English-only technical/backend errors (AppLanguage.t falls back to "en" automatically).
     private static let englishOnlyStrings: [String: String] = [

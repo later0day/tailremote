@@ -98,6 +98,13 @@ final class CloudflareRelayTests: XCTestCase {
         XCTAssertEqual(config.websocketURL()?.absoluteString, "wss://tr.example.workers.dev/api/relay/host")
     }
 
+    func testWorkerURLAcceptsIPv6LoopbackAuthority() {
+        XCTAssertEqual(CloudflareRelayConfig(enabled: true, workerURL: "ws://[::1]:8787").websocketURL()?.absoluteString,
+                       "ws://[::1]:8787/api/relay/host")
+        XCTAssertEqual(CloudflareRelayConfig(enabled: true, workerURL: "https://[::1]:8787").websocketURL()?.absoluteString,
+                       "wss://[::1]:8787/api/relay/host")
+    }
+
     func testWorkerURLPreservesPort() {
         let config = CloudflareRelayConfig(enabled: true, workerURL: "https://example.com:8443/")
         XCTAssertEqual(config.websocketURL()?.absoluteString, "wss://example.com:8443/api/relay/host")

@@ -36,6 +36,12 @@ struct HubState: Equatable {
     let aiCopiedTarget: AICopyTarget?
     let updaterState: AppUpdater.State
     let appVersion: String
+    var cloudflare = CloudflareShareStatus()
+    var cloudflareCopied = false
+
+    var tailscaleOnline: Bool { remoteURL != nil && networkError == nil }
+    var directOnline: Bool { directEnabled && directError == nil }
+    var online: Bool { tailscaleOnline || directOnline || cloudflare.connected }
 
     static func activeDirectIP(
         enabled: Bool,
@@ -80,6 +86,12 @@ final class HubViewModel {
         var lockScreenStatus: @MainActor () -> SMAppService.Status = { PrivilegedDaemonService.service.status }
         var setLockScreen: @MainActor (Bool) throws -> Void = { try PrivilegedDaemonService.setEnabled($0) }
         var openLoginItemsSettings: @MainActor () -> Void = { SMAppService.openSystemSettingsLoginItems() }
+        var saveShareTab: @MainActor (String) -> Void = { UserDefaults.standard.set($0, forKey: "ShareTab") }
+        var openBrowser: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+        var copyBrowserLink: @MainActor (String) -> Void = {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString($0, forType: .string)
+        }
         var presentError: @MainActor (
             _ tag: String,
             _ title: String,
@@ -175,14 +187,14 @@ final class HubViewModel {
     var directCopied = false {
         didSet { if directCopied != oldValue { notifyChange() } }
     }
-    var shareTab: ShareTab = (UserDefaults.standard.string(forKey: "ShareTab") == "direct" ? .direct : .tailscale) {
+    var shareTab: ShareTab = .tailscale {
         didSet {
             #if !TAILREMOTE_RELEASE_APP || TAILREMOTE_UI_TEST
             if !UITestHarness.isEnabled(CommandLine.arguments) {
-                UserDefaults.standard.set(shareTab == .direct ? "direct" : "tailscale", forKey: "ShareTab")
+                serviceHooks.saveShareTab(shareTab.rawValue)
             }
             #else
-            UserDefaults.standard.set(shareTab == .direct ? "direct" : "tailscale", forKey: "ShareTab")
+            serviceHooks.saveShareTab(shareTab.rawValue)
             #endif
             if shareTab != oldValue { notifyChange() }
         }
@@ -194,9 +206,21 @@ final class HubViewModel {
     private var directCopyResetWork: DispatchWorkItem?
     private var peerCopyResetWork: DispatchWorkItem?
     private var aiCopyResetWork: DispatchWorkItem?
+    private var cloudflareCopyResetWork: DispatchWorkItem?
+    private let readCloudflareState: @MainActor () async -> CloudflareRelayClient.ConnectionState
+    private var observedCloudflareConfig: CloudflareRelayConfig?
+    private var observedCloudflareRevision: UInt64?
+    private var cloudflareReadID = UUID()
+    private(set) var cloudflareRefreshTask: Task<Void, Never>?
+    var cloudflare = CloudflareShareStatus() {
+        didSet { if cloudflare != oldValue { notifyChange() } }
+    }
+    var cloudflareCopied = false {
+        didSet { if cloudflareCopied != oldValue { notifyChange() } }
+    }
 
-    enum ShareTab: Equatable {
-        case tailscale, direct
+    enum ShareTab: String, Equatable {
+        case tailscale, direct, cloudflare
     }
 
     var directShareURL: String? {
@@ -217,6 +241,8 @@ final class HubViewModel {
         host: HostController,
         updater: AppUpdater? = nil,
         initialStatus: PlatformStatusCache.Snapshot? = nil,
+        savedShareTab: String? = UserDefaults.standard.string(forKey: "ShareTab"),
+        cloudflareStateProvider: (@MainActor () async -> CloudflareRelayClient.ConnectionState)? = nil,
         onSyncTailnet: @escaping (@escaping @MainActor () -> Void) -> Void,
         onOpenPeer: @escaping (DesktopPeer) -> Void,
         onPeersUpdated: @escaping ([DesktopPeer]) -> Void,
@@ -228,6 +254,9 @@ final class HubViewModel {
         self.onOpenPeer = onOpenPeer
         self.onPeersUpdated = onPeersUpdated
         self.readRecent = readRecent
+        self.readCloudflareState = cloudflareStateProvider ?? { await host.cloudflareConnectionState }
+        self.shareTab = savedShareTab.flatMap(ShareTab.init(rawValue:))
+            ?? (host.cloudflareConfig.enabled ? .cloudflare : .tailscale)
         refreshLocal(status: initialStatus)
     }
 
@@ -236,6 +265,8 @@ final class HubViewModel {
         directCopyResetWork?.cancel()
         peerCopyResetWork?.cancel()
         aiCopyResetWork?.cancel()
+        cloudflareCopyResetWork?.cancel()
+        cloudflareRefreshTask?.cancel()
         for work in wakeFeedbackWork.values {
             work.cancel()
         }
@@ -273,7 +304,9 @@ final class HubViewModel {
             shareTab: shareTab,
             aiCopiedTarget: aiCopiedTarget,
             updaterState: updater.state,
-            appVersion: updater.currentVersion
+            appVersion: updater.currentVersion,
+            cloudflare: cloudflare,
+            cloudflareCopied: cloudflareCopied
         )
     }
 
@@ -329,7 +362,59 @@ final class HubViewModel {
             if !ifaces.contains(where: { $0.address == selectedDirectAddress }) {
                 selectedDirectAddress = ifaces.first?.address ?? ""
             }
+            refreshCloudflare()
         }
+    }
+
+    /// Coalesced local actor reads; an old configuration's result must never
+    /// repaint a newer connection as online after off/on or URL changes.
+    func refreshCloudflare() {
+        let config = host.cloudflareConfig
+        let revision = host.cloudflareRevision
+        if observedCloudflareConfig != config || observedCloudflareRevision != revision {
+            cloudflareRefreshTask?.cancel()
+            cloudflareRefreshTask = nil
+            cloudflareReadID = UUID()
+            observedCloudflareConfig = config
+            observedCloudflareRevision = revision
+            cloudflare = CloudflareShareStatus(config: config, connection: .idle, configurationError: host.cloudflareError != nil)
+        }
+        guard config.enabled, cloudflareRefreshTask == nil else { return }
+        let id = UUID()
+        cloudflareReadID = id
+        let provider = readCloudflareState
+        cloudflareRefreshTask = Task { [weak self] in
+            let connection = await provider()
+            guard let self else { return }
+            defer {
+                if self.cloudflareReadID == id { self.cloudflareRefreshTask = nil }
+            }
+            guard !Task.isCancelled, self.cloudflareReadID == id,
+                  self.host.cloudflareConfig == config, self.host.cloudflareRevision == revision else { return }
+            self.cloudflare = CloudflareShareStatus(
+                config: config, connection: connection, configurationError: self.host.cloudflareError != nil
+            )
+        }
+    }
+
+    func refreshSelectedTab() {
+        if shareTab == .cloudflare { refreshCloudflare() }
+        else { refreshPeers() }
+    }
+
+    func copyCloudflareURL() {
+        guard let url = cloudflare.viewerURL else { return }
+        serviceHooks.copyBrowserLink(url.absoluteString)
+        cloudflareCopied = true
+        cloudflareCopyResetWork?.cancel()
+        let reset = DispatchWorkItem { [weak self] in self?.cloudflareCopied = false }
+        cloudflareCopyResetWork = reset
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: reset)
+    }
+
+    func openCloudflareURL() {
+        guard let url = cloudflare.viewerURL else { return }
+        serviceHooks.openBrowser(url)
     }
 
     private var viewingEpoch: UInt64 = 0
@@ -341,7 +426,7 @@ final class HubViewModel {
         background: Bool = false,
         completion: (@MainActor () -> Void)? = nil
     ) {
-        if background && host.access == nil && directEnabled {
+        if background && host.access == nil && (directEnabled || host.cloudflareConfig.enabled) {
             completion?()
             return
         }

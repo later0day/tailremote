@@ -406,6 +406,48 @@ final class TailscaleShareCard {
     }
 }
 
+// MARK: - Cloudflare Share Card
+
+@MainActor
+final class CloudflareShareCard {
+    let view = NSView()
+    let openButton = ModernButton(variant: .secondary, compact: true)
+    let copyButton = ModernButton(variant: .primary, compact: true)
+    private let deviceNameLabel = HubTheme.makeLabel("", size: 15, weight: .semibold)
+    private let statusLabel = HubTheme.makeLabel("", size: 12.5)
+    private let urlLabel = HubTheme.makeLabel("", size: 12, monospaced: true)
+    private let helpLabel = HubTheme.makeLabel("", size: 12, color: .secondaryLabelColor, singleLine: false)
+
+    init() {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        let badge = IconBadge(size: 40, cornerRadius: 11, symbol: "cloud", symbolSize: 18, symbolWeight: .medium, tone: .accent)
+        let title = HubTheme.makeStack([deviceNameLabel, statusLabel], orientation: .vertical, alignment: .leading, spacing: 3)
+        let header = HubTheme.makeStack([badge.view, title], orientation: .horizontal, alignment: .centerY, spacing: 12)
+        let buttons = HubTheme.makeStack([openButton, copyButton], orientation: .horizontal, alignment: .centerY, spacing: 8)
+        helpLabel.preferredMaxLayoutWidth = HubTheme.windowWidth - 80
+        let content = HubTheme.makeStack([header, urlLabel, helpLabel, buttons], orientation: .vertical, alignment: .width, spacing: 10)
+        view.addSubview(content)
+        content.pinEdges(to: view)
+    }
+
+    func update(state: HubState, lang: AppLanguage) {
+        deviceNameLabel.stringValue = state.deviceName
+        statusLabel.stringValue = lang.t(state.cloudflare.statusKey)
+        statusLabel.textColor = state.cloudflare.connected ? HubTheme.successGreen
+            : (state.cloudflare.enabled ? .systemOrange : .secondaryLabelColor)
+        // viewerURL has already passed the relay's origin/TLS validation.
+        // No host/viewer key, cookie or raw settings value is rendered here.
+        let url = state.cloudflare.viewerURL
+        urlLabel.stringValue = url?.absoluteString ?? ""
+        urlLabel.isHidden = url == nil
+        helpLabel.stringValue = lang.t(state.cloudflare.enabled ? "cloudflare.mediaHelp" : "cloudflare.enableHelp")
+        openButton.isHidden = url == nil
+        copyButton.isHidden = url == nil
+        openButton.configure(title: lang.t("cloudflare.openPage"), leadingSymbol: "arrow.up.right")
+        configureShareCopyButton(copyButton, copied: state.cloudflareCopied, lang: lang)
+    }
+}
+
 // MARK: - Direct Share Card
 
 @MainActor
