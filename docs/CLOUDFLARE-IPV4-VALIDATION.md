@@ -50,3 +50,17 @@
 ## 发布边界
 
 Worker/web 生产部署仍为 `f7e7689d`，本轮没有部署、轮换秘密、push/PR/merge/tag/release、购买、修改路由器/防火墙/TUN/全局代理/TCC。现有线上网页能使用新 App 的 IPv4 SDP；新的详细网页失败诊断只在源码和本地候选，尚未发布到 Worker。候选同签名准备在 `candidate/TailRemote.app`；生产 App 切换前后白名单状态/签名/二进制收据以同目录实际记录为准。
+
+## 最终运行切换与 UDP 补证（02:44–02:46）
+
+- 产品源码提交：`0e145c11a4b6e1b43663b88e12454510c4d603a4`。后续仅测试/文档提交不改变产品源码、构建或已运行二进制。
+- 02:44 已正常退出原 App、保留同签名回滚包、原位替换并重开同一 bundle。实际新 PID `31266`，单一实例，运行文件与候选 SHA-256 一致，`codesign --verify --strict --deep` exit 0，满足原 designated requirement。
+- 新鲜本地白名单：cloud enabled/connected（ready 后）且无错误；LAN enabled/listening 都 false；录屏、辅助功能 true；观测时 media_count=0。没有以本次切换新建生产 viewer 或媒体。`install/result.json`、`install/final-events.json` 为实际回执。
+- 一次替换前保护检查因用户新媒体出现退出 1，未退出或替换 App；只读观察其结束后才继续。第一次实际切换的临时校验脚本误用了旧的 per-launch local.key，35 秒后误判并自动回滚，exit 1；原记录保留。源码 `Server.swift:168/236` 与 `App.swift:254` 表明本地 API 临时鉴权每次启动生成、退出移除。修正临时脚本为逐次内存读取后，最终切换/验证 exit 0。未改产品代码、host/viewer 生产 Secret 或持久设置。
+- 回滚副本：`install/rollback/TailRemote.app`，以及 `macos/.build/.TailRemote-before-ipv4-0e145c1.app`。没有删除历史 App 备份。
+- 02:46 真正运行包的 `TailRemote status`：exit 0、`Status: Ready`；原输出仅内存过滤，未保存 Direct token/用户字段，见 `cli-status-receipt.json`。
+- 追加一项真实 UDP 计数回归以排除“没发 checks 也因 timer 退出”的假通过：两个仅接收、不回应的 IPv4/IPv6 socket 实际观测结果如下，生产 watchdog 在约 15 秒自行清理 registry/transport/input；该补证 exit 0，不修改产品或重开 App。
+
+`ICE_UNREACHABLE_RECEIPT IPv4checks=221 IPv6checks=240 firstSecondIPv4=0 firstSecondIPv6=16`
+
+证据：`swift-udp-timeout-proof.log` / `swift-udp-timeout-proof-exit.json`。首秒 IPv4=0、IPv6>0，之后两路确实发过 checks，均无响应而正确超时。没有把受控 loopback 丢弃应答写成真实线路断网。

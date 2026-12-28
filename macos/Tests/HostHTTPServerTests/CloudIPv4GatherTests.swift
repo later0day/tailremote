@@ -113,6 +113,8 @@ final class CloudIPv4GatherTests: XCTestCase {
         var n4 = socklen_t(MemoryLayout<sockaddr_in>.size), n6 = socklen_t(MemoryLayout<sockaddr_in6>.size)
         XCTAssertEqual(withUnsafeMutablePointer(to: &a4) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(v4, $0, &n4) } }, 0)
         XCTAssertEqual(withUnsafeMutablePointer(to: &a6) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(v6, $0, &n6) } }, 0)
+        XCTAssertEqual(fcntl(v4, F_SETFL, O_NONBLOCK), 0)
+        XCTAssertEqual(fcntl(v6, F_SETFL, O_NONBLOCK), 0)
         var seen: TailRTCSession?
         let media = MediaEngine(backend: TailRTCBackend(useSystemAudioCapture: false), offerNegotiator: { transport, options, _ in
             seen = transport
@@ -129,7 +131,31 @@ final class CloudIPv4GatherTests: XCTestCase {
         let transport = try XCTUnwrap(seen)
         let start = ContinuousClock.now
         let deadline = start + .seconds(18)
-        while media.sessionCount != 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(25)) }
+        var packet = [UInt8](repeating: 0, count: 2048)
+        func drainChecks(_ fd: Int32) -> Int {
+            var count = 0
+            while true {
+                let n = packet.withUnsafeMutableBytes { Darwin.recv(fd, $0.baseAddress, $0.count, 0) }
+                if n < 0 { XCTAssertTrue(errno == EAGAIN || errno == EWOULDBLOCK); break }
+                guard n >= 20 else { XCTFail("Unexpected short ICE packet"); break }
+                XCTAssertEqual(Array(packet.prefix(2)), [0, 1])
+                XCTAssertEqual(Array(packet[4..<8]), [0x21, 0x12, 0xa4, 0x42])
+                count += 1
+            }
+            return count
+        }
+        var checks4 = 0, checks6 = 0, early4 = 0, early6 = 0
+        while media.sessionCount != 0, ContinuousClock.now < deadline {
+            let p4 = drainChecks(v4), p6 = drainChecks(v6)
+            checks4 += p4; checks6 += p6
+            if start.duration(to: .now) < .seconds(1) { early4 += p4; early6 += p6 }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertGreaterThan(checks4, 0, "real IPv4 checks must be observed before declaring both families unreachable")
+        XCTAssertGreaterThan(checks6, 0)
+        XCTAssertEqual(early4, 0, "IPv4 checks must wait for the IPv6 head start")
+        XCTAssertGreaterThan(early6, 0)
+        print("ICE_UNREACHABLE_RECEIPT IPv4checks=\(checks4) IPv6checks=\(checks6) firstSecondIPv4=\(early4) firstSecondIPv6=\(early6)")
         XCTAssertGreaterThanOrEqual(start.duration(to: .now), .seconds(14))
         XCTAssertEqual(media.sessionCount, 0)
         XCTAssertNil(transport.rtc)
