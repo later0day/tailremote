@@ -109,7 +109,7 @@ screenRecording, accessibility, sessionLocked?, lastSessionError?(截断200字�
 
 ## 7. 媒体路径与候选（IPv6 优先，IPv4 P2P 降级）
 
-- **IPv6 host 候选**：`DirectNetwork.publicIPv6Addresses()` 只发布可用的 2000::/3 GUA，排除虚拟网卡、特殊用途地址、逐地址 deprecated/tentative/duplicate/detached 状态；在去重和最多 4 条限额之前过滤。读取逐地址状态失败也不发布该地址。不把 LAN IPv4 当成公网候选。
+- **IPv6 host 候选**：`DirectNetwork.publicIPv6Addresses()` 只发布可用的 2000::/3 GUA，排除虚拟网卡、特殊用途地址、逐地址 deprecated/tentative/optimistic/duplicate/detached 状态；在去重和最多 4 条限额之前过滤。读取逐地址状态失败也不发布该地址。不把 LAN IPv4 当成公网候选。
 - **真实 IPv4 gather**：仅 Cloudflare 会话在自己的同一媒体 UDP socket 上向 `stun.cloudflare.com:3478`、`stun.l.google.com:19302` 发送无凭据标准 Binding 请求。系统 DNS 的 IPv4 查询最多 1200ms，可取消；随后 gather 最多 1800ms，每个服务最多 3 次请求（0/500/1500ms 重传）。只接受来自对应服务端 IP/端口、匹配安全随机 transaction ID 的规范成功响应，检查 wire 长度、XOR-MAPPED-ADDRESS、可选 FINGERPRINT、重复属性与公网 IPv4 分类。正常 ICE HMAC 鉴权路径不因此放宽。握手尚未得到有效 ICE peer 时，10 秒后仅对成功服务额外刷新一轮映射；刷新应答不修改已发布 SDP，也不标为 ICE 成功。STUN 是映射/检查，不承载媒体，也不接收 host/viewer 秘密。
 - 请求格式、重传间隔与候选优先级分别参照 [RFC 8489 §6.2.1](https://www.rfc-editor.org/rfc/rfc8489.html#section-6.2.1) 和 [RFC 8445 §5.1.2](https://www.rfc-editor.org/rfc/rfc8445.html#section-5.1.2)。这里用应用截止时间提前结束 gather，不照搬完整约 39.5 秒事务等待。
 - **SDP**：从真实 XOR 映射产生 `typ srflx` 与实际映射端口；`raddr/rport` 是该路由的本机基址与同一媒体 socket 端口。两个 STUN 服务返回不同映射时最多发布两条，重复映射合并。无 GUA 但有真实公网 IPv4 映射仍可协商；两者都没有则 offer 503，区分 DNS 失败与无公网映射，不猜 IP/端口。

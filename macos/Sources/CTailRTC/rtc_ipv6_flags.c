@@ -18,6 +18,6 @@ int tailrtc_ipv6_address_usable(const char *name, const struct sockaddr_in6 *add
     req.ifr_ifru.ifru_addr = *address;
     int rc = ioctl(fd, SIOCGIFAFLAG_IN6, &req);
     close(fd);
-    int excluded = IN6_IFF_ANYCAST | IN6_IFF_TENTATIVE | IN6_IFF_DUPLICATED | IN6_IFF_DETACHED | IN6_IFF_DEPRECATED;
+    int excluded = IN6_IFF_ANYCAST | IN6_IFF_TENTATIVE | IN6_IFF_OPTIMISTIC | IN6_IFF_DUPLICATED | IN6_IFF_DETACHED | IN6_IFF_DEPRECATED;
     return rc == 0 && !(req.ifr_ifru.ifru_flags6 & excluded);
 }

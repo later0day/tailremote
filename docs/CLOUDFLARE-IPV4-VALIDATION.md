@@ -64,3 +64,11 @@ Worker/web 生产部署仍为 `f7e7689d`，本轮没有部署、轮换秘密、p
 `ICE_UNREACHABLE_RECEIPT IPv4checks=221 IPv6checks=240 firstSecondIPv4=0 firstSecondIPv6=16`
 
 证据：`swift-udp-timeout-proof.log` / `swift-udp-timeout-proof-exit.json`。首秒 IPv4=0、IPv6>0，之后两路确实发过 checks，均无响应而正确超时。没有把受控 loopback 丢弃应答写成真实线路断网。
+
+## 独立复核 P2：Optimistic DAD 排除（源码补丁，未换运行包）
+
+基线6664a9c的独立复核发现 `rtc_ipv6_flags.c` 掩码遗漏独立 `IN6_IFF_OPTIMISTIC`。本轮只补该bit；稳定TEMPORARY继续允许，不改真实接口/权限/服务。
+
+新增macOS-only CTest直接执行生产ioctl桥接源码，注入真实Darwin SDK flag返回值：13个向量/2组边界。修复前optimistic-only及temporary-optimistic真实失败（CTest原exit8）；修复后0失败/exit0。另只运行四槽过滤1 XCTest，exit0；增量日志确认编译了修改C文件。新test接入CMake的APPLE分支，没有跑其它C目标或Swift全套。
+
+原始命令、退出码、red/green日志：`/private/tmp/tailremote-ipv6-optimistic-fix-20261229/REPORT.md`。本轮不重签/安装/重启，已交付runtime仍按0e145c1单列；不要把新源码补丁当已在运行包生效。新建的详细诊断仅是临时目录DIAGNOSIS.md中的方案，没有新增生产接口或修改超时、DTLS校验/来源约束。现有主机观测不足以确认Windows公网结果或定位媒体故障原因，等待用户客户端事实。
