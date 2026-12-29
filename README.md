@@ -1,4 +1,4 @@
-> **Community fork of [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote), maintained at [later0day/tailremote](https://github.com/later0day/tailremote).** Use this fork’s [source build](#build-this-fork) for the current changes. Eligible **2.5.3+** fork packages have not been published; historical v2.5.2 is older. Fork builds are unsigned / ad-hoc signed. [Update policy](docs/UPDATING-FORK.md).
+> **Community fork of [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote), maintained at [later0day/tailremote](https://github.com/later0day/tailremote).** Use this fork’s [source build](#build-this-fork) for the current changes. Eligible **2.5.3+** fork packages have not been published; historical v2.5.2 is older. Fork source builds use their own local signing identity, not the upstream publisher’s identity. [Update policy](docs/UPDATING-FORK.md).
 
 <div align="center">
 
@@ -63,10 +63,10 @@ Windows and Linux can be **browser viewers** for a Cloudflare-connected Mac; the
 
 ### Build this fork
 
-The current changes are on `feature/cloudflare-ipv6-direct`. No eligible 2.5.3+ fork package is published by this change; do not replace these sources with historical v2.5.2 or an official upstream package.
+The maintained sources are now on `main`; `feature/cloudflare-ipv6-direct` remains a retained historical snapshot. No eligible 2.5.3+ fork package is published by this change; do not replace these sources with historical v2.5.2 or an official upstream package.
 
 ```sh
-git clone --branch feature/cloudflare-ipv6-direct --single-branch https://github.com/later0day/tailremote.git
+git clone --branch main --single-branch https://github.com/later0day/tailremote.git
 cd tailremote
 # macOS Apple Silicon: Xcode/Swift, CMake and Ninja required
 ./tailrtc/scripts/build_mbedtls_min.sh
@@ -166,7 +166,7 @@ flowchart LR
 
 Update checks, release notes and package URLs use **later0day/tailremote**, channel **fork**, with versioned package names, mandatory SHA-256, and the existing signature/rollback checks. There is no official repository/CDN fallback. Eligible releases must be **2.5.3+** and newer than the installed version; a development App may show **2.0.0**. Historical v2.5.2 is not an eligible update. Until a reviewed eligible release exists, use the source build. [Update policy](docs/UPDATING-FORK.md).
 
-The [validation record](docs/CLOUDFLARE-DIRECT-VALIDATION.md#current-source-baseline) distinguishes local tests from native-platform and external-client media acceptance. It does not claim external Windows picture/sound/input or live root-helper installation passed; the Linux terminal-fallback historical failure remains open.
+The [validation record](docs/CLOUDFLARE-DIRECT-VALIDATION.md#current-source-baseline) distinguishes local tests from native-platform and external-client media acceptance. It does not claim external Windows picture/sound/input or live root-helper installation passed. The historical Linux terminal-fallback failure and its unexplained cause are retained; newer native-target evidence is indexed separately.
 
 <br />
 

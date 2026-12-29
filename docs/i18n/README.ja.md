@@ -1,3 +1,5 @@
+> **[LewisOrton/tailremote](https://github.com/LewisOrton/tailremote) のコミュニティ fork、[later0day/tailremote](https://github.com/later0day/tailremote) です。** 現在は `main` のソースからビルドしてください。適格な **2.5.3+** fork パッケージは未公開で、v2.5.2 は旧版です。公式パッケージや R2 ミラーで代用しないでください。[更新チャネル](../UPDATING-FORK.md)。
+
 <div align="center">
 
 <br />
@@ -6,11 +8,11 @@
 
 # TailRemote
 
-**最速のリモートデスクトップ。0.5 MB ネイティブホスト（macOS · Windows · Linux）、Tailscale・LAN 対応。**
+**macOS・Windows・Linux Wayland のネイティブホストを、ブラウザから操作するリモートデスクトップ。**
 
-**[ネイティブアプリ：iPad・Android・デスクトップ & Steam Deck（Steam 経由） · TestFlight 参加 →](https://tailremote.com/ja/apps)**
+**[上流プロジェクト参考 · ネイティブアプリ：iPad・Android・デスクトップ & Steam Deck（Steam 経由） · TestFlight 参加 →](https://tailremote.com/ja/apps)**
 
-**[公式サイト](https://tailremote.com/ja)** &nbsp;·&nbsp; **[ドキュメント](https://tailremote.com/ja/docs)** &nbsp;·&nbsp; **[ベンチマーク1位](https://tailremote.com/blog/fastest-remote-desktop-benchmark)** &nbsp;·&nbsp; **[Mac ベンチマーク](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)** &nbsp;·&nbsp; **[サポート](https://buymeacoffee.com/lewisorton)**
+**[上流プロジェクト参考 · 公式サイト](https://tailremote.com/ja)** &nbsp;·&nbsp; **[ドキュメント](https://tailremote.com/ja/docs)** &nbsp;·&nbsp; **[ベンチマーク1位](https://tailremote.com/blog/fastest-remote-desktop-benchmark)** &nbsp;·&nbsp; **[Mac ベンチマーク](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)** &nbsp;·&nbsp; **[サポート](https://buymeacoffee.com/lewisorton)**
 
 <sub>
 <a href="../../README.md">English</a> ·
@@ -27,42 +29,49 @@
 <br /><br />
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/hero-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="../assets/hero-light.svg" />
-  <img src="../assets/hero-dark.svg" width="900" alt="TailRemote: 0.5 MB 未満の macOS・Windows・Linux (Wayland) ネイティブホストから最大 120fps ハードウェア HEVC を P2P WebRTC で任意のブラウザへ配信" />
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/hero-modes-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="../assets/hero-modes-light.svg" />
+  <img src="../assets/hero-modes-dark.svg" width="900" alt="仮の URL を使った UI 例で、実際の受信映像ではありません。3つのタブは常時表示され、各モードは6秒間です。初期表示と動きを減らす設定では Cloudflare を表示し、ホストは Mac です。" />
 </picture>
+<sub>仮の URL を使った UI 例で、実際の受信映像ではありません。3つのタブは常時表示され、各モードは6秒間です。初期表示と動きを減らす設定では Cloudflare を表示し、ホストは Mac です。</sub>
 
 </div>
 
 <br />
 
-> 最新のブラウザはすでに WebRTC 上でハードウェア HEVC デコードに対応し、端末間には暗号化された WireGuard トンネルがあります。それでも従来のリモートデスクトップは、100 MB の Electron クライアントやクラウドアカウント、第三者リレーを要求します。
->
-> **TailRemote は、そこに欠けていた 0.5 MB のネイティブホストです。** macOS、Windows、または Linux (Wayland) に導入し、PC・iPad・スマートフォンのブラウザでリンクを開くか QR コードを読み取るだけで、最大 120fps の P2P 接続ですぐに画面が表示されます。
+映像、システム音声、キーボード・マウス操作に対応します。クリップボード、ファイル転送、仮想画面などの機能は OS とブラウザに依存します。Tailscale、既存 LAN/VPN、任意の Cloudflare モードから選択できます。Cloudflare のネイティブホストは Mac のみです。
 
 <br />
 
 ## クイックスタート
 
-AI エージェントにインストールを任せる：
+この fork のソースをビルドしてください。[Agent ガイド](../../SKILL.md) は本リポジトリのものを使い、公式サイトの手順と混同しないでください。ソースビルドは自身のローカル署名を使用し、上流公式の発行元身分を引き継ぎません。
 
-```text
-https://tailremote.com/SKILL.md を読んで、このマシンに TailRemote をインストールしてください
+```sh
+git clone --branch main --single-branch https://github.com/later0day/tailremote.git
+cd tailremote
+# macOS Apple Silicon
+./tailrtc/scripts/build_mbedtls_min.sh
+./macos/build.sh --release
 ```
 
-従来の手順で手動インストールする場合：
+Apple Silicon Mac では Xcode/Swift、CMake、Ninja が必要です。ビルドした同じ App に画面・システム音声収録とアクセシビリティを許可します。置き換え時は既存の署名と設定を保持してください。[ビルドガイド](../DEVELOPMENT.md)、[Windows ソース](../../windows/README.md#command-line-build)、[Linux ソース](../../linux/README.md#build-from-source)。
 
-| プラットフォーム | 要件 | 直接ダウンロード |
-| :--- | :--- | :--- |
-| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0.51 MB) · [R2 ミラー](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
-| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.53 MB) · [ポータブル .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2 ミラー](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
-| **Linux** | Wayland · Arch (x86_64) · Ubuntu / Debian (amd64 / arm64) | [Arch `.pkg.tar.zst` & Ubuntu/Debian `.deb`](https://github.com/LewisOrton/tailremote/releases/latest) (~0.33 MB) · [対応マトリクス](../../linux/README.md) |
+### 接続方式
 
-1. **ホストを導入** - macOS では **TailRemote.app** を `/Applications` にドラッグして**画面収録**と**アクセシビリティ**を許可します。Windows では単一ファイルインストーラを実行します（詳細は [windows/README.md](../../windows/README.md)）。Linux (Wayland) では `.pkg.tar.zst` または `.deb` パッケージをインストールして `tailremote-host.service` を有効化します（対応マトリクス全文は [linux/README.md](../../linux/README.md) を参照）。
-2. **HTTPS 証明書を有効化** - [Tailscale 管理コンソール](https://login.tailscale.com/admin/dns) で HTTPS 証明書を有効にするか、TailRemote を **LAN / VPN** モードへ切り替えます（ローカル LAN、Headscale、NetBird、ZeroTier、カスタム WireGuard 対応）。
-3. **接続** - 任意のブラウザで `https://<your-machine>.ts.net:7443` を開くか、TailRemote ウィンドウの QR コードを読み取ります。TailRemote ビューアアプリは不要です（Tailscale モードでは閲覧端末が tailnet に接続済みである必要があり、LAN / VPN モードではそのまま開けます）。
+| モード | ネイティブホスト | ブラウザ側の条件 |
+|---|---|---|
+| Tailscale | macOS / Windows / Linux Wayland | 同じ tailnet への許可されたアクセス |
+| LAN / VPN | macOS / Windows / Linux Wayland | 信頼できる LAN または既存の暗号化 VPN |
+| Cloudflare Direct | **Mac のみ** | Worker の HTTPS ページと viewer キー。Tailscale 不要 |
 
-> **厳格な Tailscale ACL / ファイアウォール環境:** Web UI は `tcp:7443` を、WebRTC メディアは動的な P2P UDP（`udp:*`）を使用します。ICE が `checking` で止まらないよう、ビューアからホストへの両方の通信を許可してください。
+1. **Tailscale:** ホストと閲覧端末を許可された tailnet に参加させ、HTTPS 証明書を有効にして App の HTTPS リンクを開きます（通常ポート7443）。
+2. **LAN / VPN:** App で選択するか `tailremote direct on` を実行します。HTTP の既定ポート7444には非公開のコード／リンクが必要です。信頼できる LAN または暗号化 VPN に限定し、公開ポート転送はしません。HTTP ではブラウザのクリップボード機能が制限される場合があります。`tailremote direct off` で停止します。
+3. **Cloudflare:** [デプロイ手順](../CLOUDFLARE-DEPLOYMENT.md)で自身の Worker を準備します。Mac で `tailremote cloudflare on --worker https://your-worker.your-subdomain.workers.dev` を実行し、host secret は非表示入力または安全な stdin だけで渡します。App を起動したまま Worker をブラウザで開き、別の viewer キーを入力します。秘密を引数・URL・ログへ入れません。
+
+Windows と Linux は Cloudflare Mac の**ブラウザ閲覧端末**になれますが、ネイティブ Cloudflare ホストは実装していません。Worker と Mac の外向き WSS は認証・限定 API・SDP のみで、映像・音声・入力は UDP WebRTC の直接通信です。IPv6 を有界に優先し、IPv4 STUN は同じメディア UDP socket を使用します。最終 nomination はブラウザが行い、NAT／UDP 制限で両経路とも失敗し得ます。TURN・SFU・メディア WebSocket 中継はありません。[契約と制限](../CLOUDFLARE-DIRECT.md)。
+
+以下の比較・性能値は**上流の参考資料**であり、この fork の新測定や全プラットフォーム合格を示しません。[検証索引と未確認範囲](../CLOUDFLARE-DIRECT-VALIDATION.md#current-source-baseline)。
 
 <br />
 
@@ -162,7 +171,7 @@ Apple 公証（`macos/release.sh`）、ベンチマーク、E2E テスト手順�
 
 ## 設計思想
 
-TailRemote は明確な設計方針のもとクリーンルーム方式で開発している**オープンソース（外部コントリビューション非対応）プロジェクト**のため、外部からの Pull Request やコードパッチ・実装案は受け付けていません（外部 PR は自動でクローズされます）。再現手順付きの明確なバグ報告、テストケース、`tailremote status` を含む実環境での診断情報、機能や設計の方向性に関する提案を [Issue](https://github.com/LewisOrton/tailremote/issues) でお寄せいただけると大きな助けになります。
+この fork の機密でない問題は [later0day/tailremote Issues](https://github.com/later0day/tailremote/issues) に報告してください。ソース作業はユーザーの許可とプロジェクト規則に従います。上流の clean-room 方針が本 fork の許可済み作業を一律禁止するわけではありません。脆弱性は[安全方針](../../SECURITY.md#reporting-a-vulnerability)に従い、公表された非公開連絡先を使ってください。
 
 <br />
 

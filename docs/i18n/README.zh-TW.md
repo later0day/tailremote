@@ -1,4 +1,4 @@
-> **這是 [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote) 的社群分支 [later0day/tailremote](https://github.com/later0day/tailremote)。** 目前功能請使用[原始碼建置](#原始碼建置)。合格的 **2.5.3+** fork 套件尚未發布，歷史 v2.5.2 早於目前修正；fork 建置未簽章或使用 ad-hoc 簽章。[更新管道說明](../UPDATING-FORK.md)。
+> **這是 [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote) 的社群分支 [later0day/tailremote](https://github.com/later0day/tailremote)。** 目前功能請使用[原始碼建置](#原始碼建置)。合格的 **2.5.3+** fork 套件尚未發布，歷史 v2.5.2 早於目前修正；fork 原始碼建置使用自己的本機簽章，不繼承上游官方發行身分。[更新管道說明](../UPDATING-FORK.md)。
 
 <div align="center">
 
@@ -63,10 +63,10 @@ Windows、Linux 可以作為 Cloudflare 的**瀏覽器控制端**，不代表其
 
 ### 原始碼建置
 
-目前功能位於 `feature/cloudflare-ipv6-direct`。此次沒有發布合格的 2.5.3+ fork 安裝套件，請勿用歷史 v2.5.2 或官方上游套件取代本分支原始碼。
+目前原始碼已合併至 `main`；`feature/cloudflare-ipv6-direct` 保留為歷史快照。此次沒有發布合格的 2.5.3+ fork 安裝套件，請勿用歷史 v2.5.2 或官方上游套件取代本分支原始碼。
 
 ```sh
-git clone --branch feature/cloudflare-ipv6-direct --single-branch https://github.com/later0day/tailremote.git
+git clone --branch main --single-branch https://github.com/later0day/tailremote.git
 cd tailremote
 # macOS Apple Silicon：需要 Xcode/Swift、CMake 和 Ninja
 ./tailrtc/scripts/build_mbedtls_min.sh
@@ -166,7 +166,7 @@ flowchart LR
 
 更新檢查、發行說明與下載固定 **later0day/tailremote**、**fork** 管道，校驗版本、套件名稱、SHA-256，並保留原簽章與回滾保護，無官方倉庫/CDN fallback。合格版本須 **2.5.3+** 且新於已安裝版本；開發 App 仍可能顯示 **2.0.0**。歷史 v2.5.2 不是合格更新；新發行版發布前請使用原始碼建置。[更新政策](../UPDATING-FORK.md)。
 
-[驗證紀錄](../CLOUDFLARE-DIRECT-VALIDATION.md#current-source-baseline)區分本機測試、原生平台與外部用戶端媒體驗收；不宣稱異網 Windows 畫面/聲音/鍵鼠或真實 root helper 已通過。Linux 終端 fallback 的歷史失敗繼續保留。
+[驗證紀錄](../CLOUDFLARE-DIRECT-VALIDATION.md#current-source-baseline)區分本機測試、原生平台與外部用戶端媒體驗收；不宣稱異網 Windows 畫面/聲音/鍵鼠或真實 root helper 已通過。Linux 終端 fallback 的原歷史失敗及未定位原因繼續保留，後續原生目標的通過範圍另見同一索引。
 
 <br />
 

@@ -1,3 +1,5 @@
+> **Fork communautaire de [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote), maintenu dans [later0day/tailremote](https://github.com/later0day/tailremote).** Compilez les sources de `main`. Aucun paquet admissible **2.5.3+** du fork n’est publié ; v2.5.2 est antérieur. Ne les remplacez pas par des paquets officiels ou un miroir R2. [Canal de mise à jour](../UPDATING-FORK.md).
+
 <div align="center">
 
 <br />
@@ -6,11 +8,11 @@
 
 # TailRemote
 
-**Le bureau à distance le plus rapide. Hôte natif de 0,5 Mo (macOS · Windows · Linux) via Tailscale et LAN.**
+**Hôtes de bureau à distance natifs pour macOS, Windows et Linux Wayland, pilotés depuis un navigateur.**
 
-**[Apps natives : iPad, Android, Desktop & Steam Deck (via Steam) · Rejoindre TestFlight →](https://tailremote.com/fr/apps)**
+**[Référence du projet amont · Apps natives : iPad, Android, Desktop & Steam Deck (via Steam) · Rejoindre TestFlight →](https://tailremote.com/fr/apps)**
 
-**[Site web](https://tailremote.com/fr)** &nbsp;·&nbsp; **[Docs](https://tailremote.com/fr/docs)** &nbsp;·&nbsp; **[N°1 Benchmark](https://tailremote.com/blog/fastest-remote-desktop-benchmark)** &nbsp;·&nbsp; **[Benchmark Mac](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)** &nbsp;·&nbsp; **[Soutenir](https://buymeacoffee.com/lewisorton)**
+**[Référence du projet amont · Site web](https://tailremote.com/fr)** &nbsp;·&nbsp; **[Docs](https://tailremote.com/fr/docs)** &nbsp;·&nbsp; **[N°1 Benchmark](https://tailremote.com/blog/fastest-remote-desktop-benchmark)** &nbsp;·&nbsp; **[Benchmark Mac](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)** &nbsp;·&nbsp; **[Soutenir](https://buymeacoffee.com/lewisorton)**
 
 <sub>
 <a href="../../README.md">English</a> ·
@@ -27,42 +29,49 @@
 <br /><br />
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/hero-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="../assets/hero-light.svg" />
-  <img src="../assets/hero-dark.svg" width="900" alt="TailRemote : hôte natif de moins de 0,5 Mo pour macOS, Windows et Linux (Wayland) diffusant en HEVC matériel à 120 fps via WebRTC P2P vers tout navigateur" />
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/hero-modes-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="../assets/hero-modes-light.svg" />
+  <img src="../assets/hero-modes-dark.svg" width="900" alt="Illustration d’interface avec URL fictives, sans médias en direct. Les trois onglets restent visibles ; chaque mode dure six secondes. Cloudflare est la vue initiale et à animation réduite, avec un Mac comme hôte." />
 </picture>
+<sub>Illustration d’interface avec URL fictives, sans médias en direct. Les trois onglets restent visibles ; chaque mode dure six secondes. Cloudflare est la vue initiale et à animation réduite, avec un Mac comme hôte.</sub>
 
 </div>
 
 <br />
 
-> Chaque navigateur moderne décode déjà le HEVC matériel via WebRTC. Vos appareils partagent déjà un tunnel WireGuard chiffré. Pourtant, les logiciels de bureau à distance exigent encore des clients Electron de 100 Mo, des comptes cloud et des relais tiers.
->
-> **TailRemote est l'hôte natif de 0,5 Mo qui manquait.** Installez-le sur macOS, Windows ou Linux (Wayland), ouvrez un lien ou scannez un QR code depuis un ordinateur, un iPad ou un téléphone, et votre écran s'affiche instantanément - jusqu'à 120 fps, en pair-à-pair.
+TailRemote transmet image, son système et commandes ; presse-papiers, fichiers et écrans virtuels dépendent de la plateforme et du navigateur. Choisissez Tailscale, un LAN/VPN existant ou Cloudflare en option. L’hôte natif Cloudflare est réservé au Mac.
 
 <br />
 
 ## Démarrage rapide
 
-Demandez à votre agent de l'installer :
+Compilez ce fork depuis ses sources ; le [guide pour agents](../../SKILL.md) appartient à ce dépôt, pas au site officiel. Les builds source utilisent leur identité de signature locale, sans hériter de celle de l’éditeur officiel.
 
-```text
-Lis https://tailremote.com/SKILL.md et installe TailRemote sur cette machine
+```sh
+git clone --branch main --single-branch https://github.com/later0day/tailremote.git
+cd tailremote
+# macOS Apple Silicon
+./tailrtc/scripts/build_mbedtls_min.sh
+./macos/build.sh --release
 ```
 
-Ou, si vous préférez la méthode traditionnelle :
+Sur Mac Apple Silicon, Xcode/Swift, CMake et Ninja sont nécessaires. Ouvrez l’App compilée et accordez l’enregistrement écran/audio système et l’accessibilité à cette même App. Conservez l’identité de signature et les réglages lors du remplacement. [Guide de compilation](../DEVELOPMENT.md), [sources Windows](../../windows/README.md#command-line-build), [sources Linux](../../linux/README.md#build-from-source).
 
-| Plateforme | Prérequis | Téléchargement direct |
-| :--- | :--- | :--- |
-| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0,51 Mo) · [Miroir R2](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
-| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0,53 Mo) · [Portable .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [Miroir R2](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
-| **Linux** | Wayland · Arch (x86_64) · Ubuntu / Debian (amd64 / arm64) | [Arch `.pkg.tar.zst` & Ubuntu/Debian `.deb`](https://github.com/LewisOrton/tailremote/releases/latest) (~0,33 Mo) · [Matrice de support](../../linux/README.md) |
+### Modes de connexion
 
-1. **Installez l'hôte** sur la machine à contrôler - sur macOS, glissez **TailRemote.app** dans `/Applications` et accordez **Enregistrement de l'écran** et **Accessibilité** ; sur Windows, lancez le programme d'installation autonome (voir [windows/README.md](../../windows/README.md)) ; sur Linux (Wayland), installez le paquet `.pkg.tar.zst` ou `.deb` et activez `tailremote-host.service` (voir [linux/README.md](../../linux/README.md) pour la matrice de support complète).
-2. **Activez les certificats HTTPS** (*HTTPS Certificates*) dans votre [console Tailscale](https://login.tailscale.com/admin/dns) - ou basculez TailRemote en mode **LAN / VPN** pour les réseaux locaux, Headscale, NetBird, ZeroTier ou une configuration WireGuard personnalisée.
-3. **Connectez-vous** en ouvrant `https://<your-machine>.ts.net:7443` dans n'importe quel navigateur ou en scannant le QR code affiché par TailRemote - sans installer de client TailRemote (en mode Tailscale, l'appareil doit être connecté au tailnet ; en mode LAN / VPN, ouvrez directement).
+| Mode | Hôte natif | Prérequis du navigateur |
+|---|---|---|
+| Tailscale | macOS / Windows / Linux Wayland | Accès autorisé au même tailnet |
+| LAN / VPN | macOS / Windows / Linux Wayland | LAN de confiance ou VPN privé accessible |
+| Cloudflare Direct | **Mac uniquement** | Page HTTPS du Worker et clé du viewer ; sans Tailscale |
 
-> **Règles Tailscale / pare-feu restrictifs :** l'interface web utilise `tcp:7443`, tandis que le flux WebRTC utilise l'UDP éphémère pair-à-pair (`udp:*`). Autorisez les deux du client vers l'hôte pour éviter qu'ICE ne reste bloqué sur `checking`.
+1. **Tailscale :** reliez hôte et viewer au tailnet autorisé, activez les certificats HTTPS et ouvrez le lien HTTPS de l’App (port 7443 normalement).
+2. **LAN / VPN :** choisissez ce mode dans l’App ou lancez `tailremote direct on`. HTTP sur le port 7444 exige le code/lien privé. Réservez-le à un LAN de confiance ou VPN chiffré, sans redirection publique ; HTTP peut limiter le presse-papiers du navigateur. `tailremote direct off` ferme l’écoute.
+3. **Cloudflare :** préparez votre Worker avec le [guide de déploiement](../CLOUDFLARE-DEPLOYMENT.md). Sur Mac, utilisez `tailremote cloudflare on --worker https://your-worker.your-subdomain.workers.dev` ; fournissez le secret hôte uniquement par saisie masquée/stdin sécurisé. Gardez l’App ouverte, visitez le Worker dans le navigateur et saisissez la clé viewer distincte. Aucun secret dans les arguments, URL ou journaux.
+
+Windows et Linux peuvent être des **viewers dans un navigateur** d’un Mac Cloudflare, mais pas des hôtes natifs Cloudflare. Worker et WSS sortant ne transportent qu’authentification, API limitée et SDP ; image/son/entrée utilisent UDP WebRTC direct. IPv6 reçoit une préférence bornée ; IPv4 STUN utilise le même socket média et la nomination finale est effectuée par le navigateur. UDP/NAT peut bloquer les deux voies. Aucun TURN, SFU ou relais média WebSocket. [Protocole et limites](../CLOUDFLARE-DIRECT.md).
+
+Les comparaisons et performances ci-dessous sont des **références amont**, pas de nouvelles mesures ni une validation des plateformes de ce fork. [Index de validation et limites](../CLOUDFLARE-DIRECT-VALIDATION.md#current-source-baseline).
 
 <br />
 
@@ -162,7 +171,7 @@ Consultez **[docs/DEVELOPMENT.md](../DEVELOPMENT.md)** pour la notarisation Appl
 
 ## Philosophie
 
-TailRemote est un projet **open source aux choix affirmés** (non ouvert aux contributions externes) maintenu en interne (clean-room) : les Pull Requests externes ainsi que les correctifs ou propositions d'implémentation de code ne sont ni nécessaires ni acceptés (les PR externes sont fermées automatiquement). Ce qui aide vraiment, c'est d'ouvrir une [Issue](https://github.com/LewisOrton/tailremote/issues) avec des rapports de bugs clairs et leurs étapes de reproduction, des cas de test, des diagnostics réels (y compris `tailremote status`) ou des orientations fonctionnelles et de conception.
+Les problèmes non confidentiels du fork vont dans [later0day/tailremote Issues](https://github.com/later0day/tailremote/issues). Le travail source suit l’autorisation utilisateur et les règles du projet ; la politique clean-room amont n’est pas une interdiction générale pour ce fork. Pour la sécurité, utilisez seulement un contact privé annoncé selon la [politique de sécurité](../../SECURITY.md#reporting-a-vulnerability).
 
 <br />
 

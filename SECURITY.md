@@ -1,59 +1,38 @@
-# Security Policy
+# Security policy for this fork
 
-## Security Model
+This policy describes **[later0day/tailremote](https://github.com/later0day/tailremote)**, a community fork of [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote). Source, deployed Worker/web assets, installed App and privileged helper are separate versions; a test or deployment receipt for one does not certify the others. See the [validation index](docs/CLOUDFLARE-DIRECT-VALIDATION.md#current-source-baseline).
 
-TailRemote is designed around peer-to-peer, end-to-end encrypted remote access:
+## Security model
 
-- **Tailscale mode (default)**: All signaling and media run directly over your private Tailscale WireGuard tailnet via Tailscale Serve HTTPS (`7443`) and WebRTC DTLS/SRTP, with no third-party relay servers and no TailRemote account.
-- **Direct Mode (LAN / VPN)**: Serves the web UI, authentication, and signaling over plain HTTP (no built-in TLS) using a host-generated access token, per-IP rate limiting, and `HttpOnly`/`SameSite` session cookies, with WebRTC DTLS/SRTP for media and data. Because HTTP authentication and WebRTC signaling are unencrypted, an active or passive attacker on an untrusted LAN can intercept the access token or session cookie, or perform a man-in-the-middle attack on signaling SDP (including DTLS fingerprints). Use Direct Mode only on a trusted private LAN or inside an encrypted VPN/mesh tunnel, and never expose the Direct Mode port to the public internet or untrusted networks.
-- **Privileged input (Remote Unlock)**: On macOS, uses a minimal local-only `SMAppService` LaunchDaemon that accepts input only from the authenticated local host process for the active console user. On Windows, runs via a `LocalSystem` Windows Service that launches the host in the active console session for Session 0, lock-screen capture, and SAS (`Ctrl+Alt+Del`) access, and requires a protected admin-only installation directory (such as the standard installer).
+- **Tailscale**: the native macOS/Windows/Linux host serves HTTPS on port 7443 over an authorized tailnet. Access is delegated to Tailscale grants/ACLs and node sharing; there is no additional per-session approval/account match. WebRTC uses DTLS/SRTP over that network. The VPN layer can use DERP; do not infer a direct network path from HTTPS availability.
+- **LAN / VPN (Direct Network)**: native hosts serve authenticated HTTP, normally port 7444, with a host-generated sharing credential, per-source limiting and session cookies. HTTP does not encrypt authentication or SDP, so an untrusted-network attacker can intercept credentials or alter signaling/fingerprints. Use only a trusted private LAN or encrypted VPN. Do not expose this listener to the public Internet, disable authentication or assume media DTLS makes plaintext signaling trustworthy.
+- **Cloudflare Direct (optional, disabled by default)**: **Mac host only**, with browser viewers on other systems. Worker + SQLite Durable Object terminates HTTPS/WSS for authentication, limited API and SDP; the Mac connects outbound. The service/operator is part of the trusted control plane. Video, audio and input travel via direct UDP WebRTC, not through the Worker; there is no TURN, SFU or media WebSocket relay. IPv6 preference/IPv4 STUN fallback cannot guarantee NAT traversal or UDP reachability. The [protocol contract](docs/CLOUDFLARE-DIRECT.md) defines the allowlist, owner/identity checks, limits and asynchronous boundaries.
+- **Cloud identities and revocation**: independent high-entropy host/viewer secrets; viewer login issues an HttpOnly/Secure/SameSite=Strict Cookie with sliding TTL <=30 minutes. Logout, expiry and login eviction revoke that viewer's pending work, media and input. Normal completion needs the matching Mac ACK, with a 5s confirmation limit. Failure disconnects the host; native leases stop new media/input after the last valid deadline (at most 60s under documented clock/scheduling assumptions). This is not instantaneous or hard real-time; already-sent/playback-buffered data cannot be recalled. One cancelled request does not revoke a shared lease. See [lifecycle boundaries](docs/CLOUDFLARE-DIRECT.md#41-撤销租约和异步边界).
+- **Privileged input / Remote Unlock**: optional separate installation/approval. Mac uses SMAppService and the matching App executable; Windows uses its service/UAC model and a protected installation directory. Ordinary hosting does not require enabling it. Synthetic helper ACK tests do not prove live root-helper installation; a new App does not prove an older installed helper supports the new protocol.
 
-## Explicitly Out of Scope
+An authorized desktop viewer is trusted to perform normal desktop actions, including clipboard/file operations where supported. That does not make arbitrary host HTTP management public: Cloudflare does not proxy native update, wake, clipboard HTTP or other management APIs. Secrets stay outside Git, URLs, command arguments and logs; keep local files private and use hidden input/secure stdin/password-manager delivery in the [deployment guide](docs/CLOUDFLARE-DEPLOYMENT.md).
 
-The following are intentional design boundaries and are not treated as security vulnerabilities:
+## Fork updates and release identity
 
-- **Tailnet peer trust**: In Tailscale mode, access control is delegated to Tailscale ACLs and node sharing. TailRemote is designed for unattended access and intentionally does not add per-session approval prompts or secondary account matching on top of Tailscale.
-- **Direct Mode transport and short codes**: Direct Mode is for trusted LAN/VPN networks only (plain HTTP signaling with a 6-character code and per-source exponential backoff).
-- **Authorized viewer actions**: Once a viewer is authorized to control the remote desktop, normal desktop actions (such as file uploads, clipboard sync, or triggering an official signed host update) are expected behavior, not privilege escalation.
-- **Personal file transfers**: Files transferred between your own devices intentionally omit forced Mark-of-the-Web or quarantine attributes.
-- **Update checks, locale packs, and unsigned test builds**: Periodic update checks contact `https://updates.tailremote.com/latest.json` and non-English web UI locale packs are fetched on demand from `https://dl.tailremote.com` and cached locally (no analytics or user tracking). Self-built or unsigned development builds intentionally skip release signature pinning.
-- **Unverified static/automated scans**: Reports must include a concrete, reproducible proof of concept against a running current release rather than unverified static-analysis or automated checklist output.
+Software update checks, release notes and package URLs use **later0day/tailremote**, channel **fork**, with manifest `https://github.com/later0day/tailremote/releases/latest/download/latest.json`. Eligible versions are stable **2.5.3+** and newer than installed, with repository/channel identity, canonical versioned package URLs and SHA-256. There is no upstream repository, `updates.tailremote.com` or R2 fallback. Existing applicable platform signature/rollback protections are separate from hashes: a hash proves consistency with its manifest, not an independent publisher identity.
 
-## Release Integrity & Privacy
+As of the documented 2026-12-29 publication check, no eligible 2.5.3+ fork packages have been published. Historical v2.5.2 predates the current source and is intentionally rejected even if a development build reports 2.0.0. A channel error is not “up to date”. Use the [fork source build](README.md#build-this-fork), not an upstream/older binary to bypass the error. [Full update contract](docs/UPDATING-FORK.md).
 
-- Official published releases on `github.com/LewisOrton/tailremote/releases` are built directly from public source on GitHub-hosted Actions runners and ship with SHA-256 checksums (`SHA256SUMS.txt`), GitHub build provenance attestations, and OS code signatures (Apple Developer ID signing and notarization on macOS; Authenticode EV on Windows when signing is configured; unsigned CI or fork builds are for testing only).
-- TailRemote collects zero telemetry, analytics, or user data (aside from standard HTTPS requests to `https://updates.tailremote.com/latest.json` for update checks and `https://dl.tailremote.com` for cached non-English web UI locale packs). All video, audio, and input stays peer-to-peer on your own network.
+Official upstream Developer ID/notarization or Authenticode facts apply to the **upstream's** packages. Fork unsigned/ad-hoc source builds do not acquire those identities or a notarization claim. Keep the existing local signing identity when preparing a replacement; distinguish a candidate from an installed/running App. Publication, installation, rollback and helper approval each need their own verification.
 
-## Supported Versions
+## Network data and diagnostic privacy
 
-Security fixes are released for the latest version of TailRemote.
+- Update requests go to this repository's GitHub release paths and the approved GitHub release-asset CDN. A retained R2 reference or language-resource fetch is not an updater fallback.
+- For non-Cloudflare web sessions, non-English locale packs still default to `https://dl.tailremote.com/i18n` (unless explicitly configured otherwise) and are cached locally. Once Cloudflare mode is detected, packs load from the Worker's same-origin `/i18n` path. These are actual language-resource data flows, not removed update endpoints; see `web/i18n.js`.
+- Cloudflare login/status/SDP/API data pass through the configured Worker account. Its TLS termination and ordinary provider request metadata are part of the control-plane trust boundary; media is separate. “No media relay” does not mean “no third-party control-plane requests” or zero metadata to network providers.
+- Do not attach raw status, SDP, Cookies, sharing links, credentials, clipboard/desktop contents or memory dumps to public issues/drive links. Share minimal redacted text, source/runtime versions and reproducible steps. Do not send diagnostics to an upstream contact merely because this fork inherited their policy.
 
-| Version | Supported |
-| :--- | :--- |
-| Latest release | Yes |
-| Older releases | No (please update to the latest release) |
+## Supported source and verification scope
 
-## Crash Dump & Diagnostic Privacy
+Current work is reviewed as source snapshots, not a claim that the latest public historical binary includes all fixes. Preserve exact source/build/SDK/platform and original outcomes. Native Windows/Linux execution, external-network media, real update installation and a live privileged helper require their own evidence; local fixtures do not certify them. Known failures and untested boundaries remain in the [validation records](docs/CLOUDFLARE-DIRECT-VALIDATION.md).
 
-- **Do not attach `.dmp` process/memory dumps or public cloud-drive dump links to public GitHub issues**, as memory dumps may contain private paths, clipboard contents, or session data.
-- For public bug reports, share only redacted `tailremote status` output, `Copy for AI` diagnostics, or plain-text stack traces.
-- If a raw crash dump is requested for investigation, send it privately to **`hello@lewiso.com`** (prefer minimal thread/stack minidumps over full memory dumps). Dumps are deleted immediately after investigation.
+## Reporting a vulnerability
 
-## Reporting a Vulnerability
+**Do not put security details or private diagnostics in a public issue.** For this fork, use a private contact method explicitly published by its maintainer on the [repository](https://github.com/later0day/tailremote). GitHub Private Vulnerability Reporting availability has not been confirmed here: do not assume an enabled button or an unlisted email. If no private channel is announced, ask the maintainer for one without including sensitive details.
 
-**Please do not report security vulnerabilities through public GitHub issues.**
-
-Instead, use **[GitHub Private Vulnerability Reporting (Security Advisories)](https://github.com/LewisOrton/tailremote/security/advisories/new)** to send a private report directly to Lewis Orton.
-
-Please include:
-- A clear description of the vulnerability and potential impact
-- Steps to reproduce or a minimal proof of concept
-- Affected platform (macOS, Windows, Linux / Omarchy, or Web viewer) and TailRemote version
-
-I aim to acknowledge reports within 48 hours and coordinate a fix before public disclosure.
-
-## Security Acknowledgments
-
-Thanks to the following community members for responsibly reporting security improvements:
-
-- **v2.3.0**: @ATTILA-KRB, @BenjaminJornet, @gavinmcfall, @imateusdev, @Laertees, @Liam-G, @sancri430-dev, @stilwellj1983, @sudoBrandino
+The [upstream security policy](https://github.com/LewisOrton/tailremote/blob/main/SECURITY.md) is for the upstream project. Its contacts, disclosure promises and cleanup commitments do not automatically cover fork-only changes. Send upstream material only when the issue belongs there and its owner has agreed to the disclosure scope. This fork makes no response-time promise on the upstream maintainer's behalf.
