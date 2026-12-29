@@ -229,6 +229,20 @@ if(TAILREMOTE_BUILD_TESTS)
   target_compile_options(test_updater_channel PRIVATE /UNDEBUG)
   add_test(NAME test_updater_channel COMMAND test_updater_channel)
 
+  # Diagnostic verification branch only: expected red prints native fault
+  # observations through the existing CTest --output-on-failure entry point.
+  add_executable(test_updater_failure_injection tests/test_updater_failure_injection.cpp)
+  target_link_libraries(test_updater_failure_injection PRIVATE host)
+  target_compile_definitions(test_updater_failure_injection PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
+  file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/host/updater/UpdaterApply.cpp" _tv_probe_source_sha)
+  target_compile_definitions(test_updater_failure_injection PRIVATE
+    TV_PROBE_SOURCE_SHA="${_tv_probe_source_sha}"
+    TV_PROBE_COMPILER="${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}"
+    TV_PROBE_SDK="${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}")
+  target_compile_options(test_updater_failure_injection PRIVATE /utf-8)
+  add_test(NAME test_updater_failure_injection_diagnostic_red COMMAND test_updater_failure_injection)
+  set_tests_properties(test_updater_failure_injection_diagnostic_red PROPERTIES TIMEOUT 90)
+
   add_executable(test_capture_fit tests/test_capture_fit.cpp)
   target_include_directories(test_capture_fit PRIVATE host)
   add_test(NAME test_capture_fit COMMAND test_capture_fit)
