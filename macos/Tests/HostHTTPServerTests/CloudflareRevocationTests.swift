@@ -7,6 +7,100 @@ import XCTest
 /// from user permissions. The viewer never closes its RTC to make these pass.
 final class CloudflareRevocationTests: XCTestCase {
     @MainActor
+    func testRequestCancellationAndTimeoutPreserveLeaseAndOtherViewers() async throws {
+        for timeout in [false, true] {
+            let f = try await fixture()
+            let a = try await f.login(), b = try await f.login()
+            let aid = try await f.offer(a.cookie), bid = try await f.offer(b.cookie)
+            let originals = f.recorder.transports
+            f.recorder.pauseNegotiation = true
+            f.recorder.negotiationFinished = false
+            if timeout { try await f.control("request-deadline?ms=150") }
+            let pending = Task { try await f.request("api/relay/offer", method: "POST", body: f.offerBody, cookie: a.cookie) }
+            try await f.eventually { f.recorder.continuation != nil && f.host.media.sessionCount == 3 }
+            let cancelled = try XCTUnwrap(f.recorder.transports.last)
+            let input = try XCTUnwrap(cancelled.inputSession)
+            if !timeout { try await f.control("cancel-request?viewerId=" + a.id) }
+            let result = try await pending.value
+            XCTAssertEqual(result.0, timeout ? 504 : 499)
+            XCTAssertNil(result.1["sdp"])
+            // Do not release the noncooperative negotiation yet: cancellation
+            // must already have destroyed only its own real transport/input.
+            try await f.eventually { cancelled.rtc == nil && f.host.media.sessionCount == 2 }
+            XCTAssertTrue(input.stopped)
+            XCTAssertTrue(originals.allSatisfy { $0.rtc != nil })
+            // Real WSS renewal after cancellation previously killed the socket.
+            let status = try await f.request("api/relay/host-status", cookie: a.cookie)
+            XCTAssertEqual(status.0, 200)
+            try await f.control("lease?viewerId=" + a.id + "&ttlMs=60000")
+            f.recorder.resume()
+            try await f.eventually { f.recorder.negotiationFinished }
+            f.recorder.pauseNegotiation = false
+            _ = try await f.offer(a.cookie) // fences out a dropped/reconnecting WSS
+            let state = await f.relay.state
+            XCTAssertEqual(state.phase, .connected)
+            XCTAssertEqual(f.host.media.sessionAccess(sessionID: aid, callerIP: "cf:" + a.id, direct: true), .allowed)
+            XCTAssertEqual(f.host.media.sessionAccess(sessionID: bid, callerIP: "cf:" + b.id, direct: true), .allowed)
+            XCTAssertEqual(f.host.media.sessionCount, 3)
+            await f.stop()
+        }
+    }
+
+    @MainActor
+    func testNativeRouterReservesEightSessionsAndKeepsOtherOwner() async throws {
+        let f = try await fixture()
+        let lease = CloudflareViewerLease(expiresAt: Date().timeIntervalSince1970 * 1000 + 60_000, ttlMs: 60_000)
+        XCTAssertTrue(f.host.media.installCloudLease(viewerId: "native-cap", lease: lease))
+        for index in 0..<7 {
+            let result = await CloudflareRelayRouter.handle(.init(rid: "cap-\(index)", viewerId: "native-cap",
+                method: "POST", path: "/api/offer", body: f.offerBody, lease: lease), host: f.host)
+            XCTAssertEqual(result.status, 200)
+        }
+        f.recorder.pauseNegotiation = true
+        let pending = Task { await CloudflareRelayRouter.handle(.init(rid: "cap-pending", viewerId: "native-cap",
+            method: "POST", path: "/api/offer", body: f.offerBody, lease: lease), host: f.host) }
+        try await f.eventually { f.recorder.continuation != nil && f.host.media.sessionCount == 8 }
+        let ninth = await CloudflareRelayRouter.handle(.init(rid: "cap-nine", viewerId: "native-cap",
+            method: "POST", path: "/api/offer", body: f.offerBody, lease: lease), host: f.host)
+        XCTAssertEqual(ninth.status, 429, "pending native transport occupies its slot")
+        f.recorder.pauseNegotiation = false
+        f.recorder.resume()
+        let eighth = await pending.value
+        XCTAssertEqual(eighth.status, 200)
+        XCTAssertEqual(f.host.media.sessionCount, 8)
+        XCTAssertEqual(f.recorder.transports.count, 8, "ninth offer never allocates a native RTC")
+        let b = try await f.login()
+        _ = try await f.offer(b.cookie)
+        XCTAssertEqual(f.host.media.sessionCount, 9)
+    }
+
+    @MainActor
+    func testClientOwnDeadlineCancelsRealRouterWithoutRevokingViewer() async throws {
+        let f = try await fixture()
+        let a = try await f.login(), b = try await f.login()
+        _ = try await f.offer(a.cookie); _ = try await f.offer(b.cookie)
+        f.recorder.pauseNegotiation = true
+        f.recorder.negotiationFinished = false
+        // Worker still waits 30s; only the genuine Swift deadline fires.
+        try await f.control("host-deadline?ms=150")
+        let pending = Task { try await f.request("api/relay/offer", method: "POST", body: f.offerBody, cookie: a.cookie) }
+        try await f.eventually { f.recorder.continuation != nil && f.host.media.sessionCount == 3 }
+        let cancelled = try XCTUnwrap(f.recorder.transports.last)
+        try await f.eventually { cancelled.rtc == nil && f.host.media.sessionCount == 2 }
+        try await f.control("lease?viewerId=" + a.id + "&ttlMs=60000")
+        f.recorder.resume()
+        let result = try await pending.value
+        XCTAssertEqual(result.0, 504)
+        XCTAssertNil(result.1["sdp"])
+        f.recorder.pauseNegotiation = false
+        _ = try await f.offer(a.cookie)
+        _ = try await f.offer(b.cookie)
+        let state = await f.relay.state
+        XCTAssertEqual(state.phase, .connected)
+        XCTAssertEqual(f.host.media.sessionCount, 4)
+    }
+
+    @MainActor
     private func fixture() async throws -> RevocationFixture {
         let fixture = try await RevocationFixture.start()
         addTeardownBlock { await fixture.stop() }

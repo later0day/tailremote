@@ -88,6 +88,7 @@ enum CloudflareRelayRouter {
         guard let lease = relay.lease, lease.isValid, host.media.hasCloudLease(viewerId: relay.viewerId, lease: lease) else {
             return CloudflareRelayResponse(status: 401, error: "Viewer authorization expired.")
         }
+        let sessionID = relay.path == "/api/offer" ? UUID().uuidString : nil
         let request = HostRequest(
             method: relay.method,
             path: relay.path,
@@ -98,12 +99,27 @@ enum CloudflareRelayRouter {
             clientIP: nil,      // cloud identity is viewerId-based, not IP-based
             hostHeader: nil,
             query: [:],
-            cloudViewer: relay.viewerId
+            cloudViewer: relay.viewerId,
+            cloudSessionID: sessionID
         )
-        let response = await host.handle(request)
-        guard lease.isValid, !Task.isCancelled else {
-            host.media.revokeCloudViewer(relay.viewerId)
+        let response = await withTaskCancellationHandler {
+            await host.handle(request)
+        } onCancel: {
+            // Negotiation can be suspended in an uncooperative await. Destroy
+            // its transport now, without revoking this viewer's shared lease.
+            if let sessionID {
+                Task { @MainActor in
+                    host.media.closeCloudRequest(sessionID: sessionID, viewerId: relay.viewerId, lease: lease)
+                }
+            }
+        }
+        guard lease.isValid else {
+            host.media.revokeCloudViewer(relay.viewerId, matching: lease)
             return CloudflareRelayResponse(status: 401, error: "Viewer authorization expired.")
+        }
+        guard !Task.isCancelled else {
+            if let sessionID { host.media.closeCloudRequest(sessionID: sessionID, viewerId: relay.viewerId, lease: lease) }
+            return CloudflareRelayResponse(status: 499, error: "Request cancelled.")
         }
         if (200..<300).contains(response.status) {
             let bodyObject = (try? JSONSerialization.jsonObject(with: response.body)) as? [String: Any]

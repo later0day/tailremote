@@ -35,12 +35,33 @@ export async function makeMiniflare({ hostSecret = HOST_SECRET, viewerSecret = V
 const PROBE_CLASS = `
 export class RelayStateProbe extends RelayState {
   constructor(ctx, env) { super(ctx, env); this.instance = crypto.randomUUID(); }
+  send(ws, frame) {
+    if (frame.type === 'request' && this.nextHostDeadline) {
+      frame = { ...frame, timeoutMs: this.nextHostDeadline };
+      this.nextHostDeadline = null;
+    }
+    super.send(ws, frame);
+  }
   async handleRelay(...args) {
     this.bodyStarted = (this.bodyStarted || 0) + 1;
+    if (this.nextRequestDeadline) { args[2] = this.nextRequestDeadline; this.nextRequestDeadline = null; }
     return super.handleRelay(...args);
   }
   async fetch(request) {
     const url = new URL(request.url);
+    if (url.pathname === '/__test/host-deadline') {
+      this.nextHostDeadline = Number(url.searchParams.get('ms'));
+      return Response.json({ ok: true });
+    }
+    if (url.pathname === '/__test/request-deadline') {
+      this.nextRequestDeadline = Number(url.searchParams.get('ms'));
+      return Response.json({ ok: true });
+    }
+    if (url.pathname === '/__test/cancel-request') {
+      const viewerId = url.searchParams.get('viewerId');
+      this.cancelRelayReservations(r => r.context.session.viewerId === viewerId, 499, 'Test client cancelled its request.');
+      return Response.json({ ok: true });
+    }
     if (url.pathname === '/__test/expire' || url.pathname === '/__test/lease') {
       await this.loadState();
       const viewerId = url.searchParams.get('viewerId');
@@ -81,7 +102,8 @@ export class RelayStateProbe extends RelayState {
         this.hostLastSeen = Date.now() - Number(url.searchParams.get('age'));
         this.saveHostAttachment();
       }
-      return Response.json({ instance: this.instance, ready: this.hostReady, lastSeen: this.hostLastSeen, bodyStarted: this.bodyStarted || 0 });
+      return Response.json({ instance: this.instance, ready: this.hostReady, lastSeen: this.hostLastSeen, bodyStarted: this.bodyStarted || 0,
+        reservations: this.relayReservations.size, pending: this.pending.size });
     }
     return super.fetch(request);
   }

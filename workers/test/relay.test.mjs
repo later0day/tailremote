@@ -388,7 +388,7 @@ test('host disconnect: pending requests fail; relays report 503; reconnect repla
     await host2.connect();
     await host2.hello();
     const { cookie: reconnectedCookie } = await login(mf);
-    host2.respondWith = (frame) => ({ v: 2, type: 'response', rid: frame.rid, status: 200, body: { sdp: 'answer2' } });
+    host2.respondWith = (frame) => ({ v: 2, type: 'response', rid: frame.rid, status: 200, body: { sessionID: 'new-host-session', sdp: 'answer2' } });
     const res2 = await mfDispatch(mf, {
       url: '/api/relay/offer',
       method: 'POST',
@@ -803,6 +803,7 @@ for (const cause of ['logout', 'host replacement']) {
         const closed = once(host.ws, 'close'); host.close(); await closed;
         current = new FakeNativeHost(mf); await current.connect(); await current.hello();
       }
+      await untilReservations(mf, 0); // no need to finish a revoked reader
       pending.req.end('"old-viewer"}');
       const response = await pending.response;
       assert.equal(response.status, 401);
@@ -929,4 +930,96 @@ test('P1: replacement host cannot acknowledge old host cleanup', async () => {
     assert.equal((await login(mf)).res.status, 200);
     current.close();
   } finally { await mf.dispose(); }
+});
+
+
+async function relayCall(mf, cookie, path = '/api/relay/offer', method = 'POST', body = '{}') {
+  return mfDispatch(mf, { url: path, method, headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: method === 'DELETE' ? undefined : body });
+}
+async function untilReservations(mf, expected) {
+  const end = Date.now() + 3000;
+  while (Date.now() < end) {
+    if ((await (await probe(mf)).json()).reservations === expected) return;
+    await new Promise(r => setTimeout(r, 5));
+  }
+  assert.fail('reservation count did not reach ' + expected);
+}
+
+test('CODE03: eight active offers, ninth rejected before creation; known404 frees only owner slot', async () => {
+  const mf = await makeMiniflare({ probe: true });
+  try {
+    const host = new FakeNativeHost(mf); await host.connect(); await host.hello();
+    const a = await login(mf), b = await login(mf);
+    let created = 0, deletes = 0, deleteStatus = 404;
+    host.respondWith = f => ({ v: 2, type: 'response', rid: f.rid,
+      status: f.method === 'DELETE' ? (deletes++, deleteStatus) : 200,
+      body: f.path === '/api/offer' ? { sessionID: 'active-' + (++created), sdp: 'answer' } : {} });
+    for (let i = 0; i < 8; i++) assert.equal((await relayCall(mf, a.cookie)).status, 200);
+    const ninth = await relayCall(mf, a.cookie);
+    assert.equal(ninth.status, 429); assert.equal((await ninth.json()).code, 'media-limit');
+    assert.equal(created, 8, 'ninth not forwarded to native creation');
+    assert.equal((await relayCall(mf, b.cookie, '/api/relay/sessions/active-1', 'DELETE')).status, 403);
+    assert.equal((await relayCall(mf, a.cookie, '/api/relay/sessions/unknown', 'DELETE')).status, 403);
+    assert.equal(deletes, 0);
+    for (deleteStatus of [401, 403]) {
+      assert.equal((await relayCall(mf, a.cookie, '/api/relay/sessions/active-1', 'DELETE')).status, deleteStatus);
+      assert.equal((await relayCall(mf, a.cookie)).status, 429, 'auth errors never reclaim bindings');
+    }
+    deleteStatus = 404;
+    assert.equal((await relayCall(mf, a.cookie, '/api/relay/sessions/active-1', 'DELETE')).status, 204);
+    assert.equal((await relayCall(mf, a.cookie)).status, 200);
+    assert.equal((await relayCall(mf, b.cookie)).status, 200, 'B has its own capacity');
+    assert.equal(created, 10);
+    assert.equal((await relayCall(mf, a.cookie, '/api/relay/sessions/active-1', 'DELETE')).status, 403);
+    host.close();
+  } finally { await mf.dispose(); }
+});
+
+test('CODE03: active plus concurrent reservations enforce eight, failed offer frees reservation', async () => {
+  const mf = await makeMiniflare({ probe: true });
+  try {
+    const host = new FakeNativeHost(mf); await host.connect(); await host.hello();
+    const { cookie } = await login(mf);
+    let created = 0;
+    host.respondWith = f => ({ v: 2, type: 'response', rid: f.rid, status: 200, body: { sessionID: 'bound-' + (++created) } });
+    for (let i = 0; i < 6; i++) assert.equal((await relayCall(mf, cookie)).status, 200);
+    host.pendingFrames = []; host.respondWith = null;
+    const p = relayCall(mf, cookie), q = relayCall(mf, cookie);
+    const pf = await host.nextFrame(), qf = await host.nextFrame();
+    await untilReservations(mf, 2);
+    assert.equal((await relayCall(mf, cookie)).status, 429);
+    assert.equal(host.pendingFrames.length, 0, 'quota rejection never reaches native');
+    host.send({ v: 2, type: 'response', rid: pf.rid, status: 500, body: { error: 'fixture negotiation failure' } });
+    assert.equal((await p).status, 500);
+    const r = relayCall(mf, cookie); const rf = await host.nextFrame();
+    host.send({ v: 2, type: 'response', rid: rf.rid, status: 200, body: { sessionID: 'replacement' } });
+    assert.equal((await r).status, 200);
+    host.send({ v: 2, type: 'response', rid: qf.rid, status: 200, body: { sessionID: 'last' } });
+    assert.equal((await q).status, 200);
+    assert.equal((await relayCall(mf, cookie)).status, 429);
+    await untilReservations(mf, 0);
+    host.close();
+  } finally { await mf.dispose(); }
+});
+
+test('CODE03: incomplete body consumes reservation; cancel and timeout release without forwarding', async () => {
+  const mf = await makeMiniflare({ probe: true }); let pending;
+  try {
+    const host = new FakeNativeHost(mf); await host.connect(); await host.hello();
+    const a = await login(mf); const id = (await a.res.json()).viewerId;
+    await probe(mf, 'request-deadline?ms=200');
+    pending = incompleteOffer(await mf.ready, a.cookie);
+    await untilReservations(mf, 1);
+    assert.equal((await pending.response).status, 504, 'timeout releases reader without finishing the HTTP body');
+    await untilReservations(mf, 0); pending.req.destroy();
+    pending = incompleteOffer(await mf.ready, a.cookie);
+    await untilReservations(mf, 1);
+    await probe(mf, 'cancel-request?viewerId=' + id);
+    assert.equal((await pending.response).status, 499);
+    await untilReservations(mf, 0);
+    assert.equal(host.pendingFrames.length, 0);
+    host.respondWith = f => ({ v: 2, type: 'response', rid: f.rid, status: 200, body: { sessionID: 'after-cancel' } });
+    assert.equal((await relayCall(mf, a.cookie)).status, 200);
+    host.close();
+  } finally { pending?.req.destroy(); await mf.dispose(); }
 });

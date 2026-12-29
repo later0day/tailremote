@@ -268,7 +268,8 @@ extension HostController {
                 hostIPs: hostIPs, viewer: viewer, direct: req.direct || isCloud,
                 ownerClientIP: req.cloudViewer.map { CloudflareRelayRouter.ownerKey(viewerId: $0) }
                     ?? Self.normalizeClientIP(req.clientIP),
-                switchDirection: parsed.switchDirection, clientID: isCloud ? nil : parsed.clientID, trace: parsed.trace
+                switchDirection: parsed.switchDirection, clientID: isCloud ? nil : parsed.clientID, trace: parsed.trace,
+                cloudSessionID: req.cloudSessionID
             )
             return ["sessionID": result.sessionID, "sdp": result.sdp]
         } catch {

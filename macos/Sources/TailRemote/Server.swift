@@ -19,6 +19,8 @@ struct HostRequest: Sendable {
     /// survives every await inside route handling without cross-request
     /// bleed on the MainActor.
     let cloudViewer: String?
+    /// Allocated by the authenticated relay adapter, never by HTTP/SDP input.
+    let cloudSessionID: String?
 
     init(
         method: String,
@@ -30,7 +32,8 @@ struct HostRequest: Sendable {
         clientIP: String?,
         hostHeader: String?,
         query: [String: String] = [:],
-        cloudViewer: String? = nil
+        cloudViewer: String? = nil,
+        cloudSessionID: String? = nil
     ) {
         self.method = method
         self.path = path
@@ -42,6 +45,7 @@ struct HostRequest: Sendable {
         self.hostHeader = hostHeader
         self.query = query
         self.cloudViewer = cloudViewer
+        self.cloudSessionID = cloudSessionID
     }
 }
 

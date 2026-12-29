@@ -212,12 +212,21 @@ final class MediaEngine {
     }
 
     @discardableResult
-    func revokeCloudViewer(_ viewerId: String) -> Bool {
+    func revokeCloudViewer(_ viewerId: String, matching lease: CloudflareViewerLease? = nil) -> Bool {
         let owner = CloudflareRelayRouter.ownerKey(viewerId: viewerId)
+        // A late request from an old connection cannot revoke a new lease.
+        if let lease, cloudLeases[owner] !== lease { return true }
         cloudLeases.removeValue(forKey: owner)?.revoke()
         let ids = sessions.compactMap { $0.value.ownerClientIP == owner ? $0.key : nil }
         for id in ids { close(sessionID: id) }
         return !sessions.values.contains { $0.ownerClientIP == owner }
+    }
+
+    func closeCloudRequest(sessionID: String, viewerId: String, lease: CloudflareViewerLease) {
+        guard let session = sessions[sessionID],
+              session.ownerClientIP == CloudflareRelayRouter.ownerKey(viewerId: viewerId),
+              session.cloudLease === lease else { return }
+        close(sessionID: sessionID)
     }
 
     func endCloudViewers() {
@@ -254,15 +263,21 @@ final class MediaEngine {
     }
 
     func answer(sdp: String, displayID: CGDirectDisplayID, fps: Int, maxBitrateMbps: Int? = nil, showCursor: Bool = false, codec: String?,
-                preferredCodec: String? = nil, hdr: Bool = false, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, ownerClientIP: String? = nil, switchDirection: Bool, clientID: String? = nil, trace: Bool = false) async throws -> (sessionID: String, sdp: String) {
+                preferredCodec: String? = nil, hdr: Bool = false, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, ownerClientIP: String? = nil, switchDirection: Bool, clientID: String? = nil, trace: Bool = false, cloudSessionID: String? = nil) async throws -> (sessionID: String, sdp: String) {
         let cloudLease: CloudflareViewerLease?
         if let ownerClientIP, ownerClientIP.hasPrefix("cf:") {
             guard let lease = cloudLeases[ownerClientIP], lease.isValid, !Task.isCancelled else {
                 throw PlatformError("Viewer authorization expired.", status: 401)
             }
             cloudLease = lease
+            // MainActor: count and insertion below have no intervening await.
+            // Negotiating transports count too. LAN/Tailscale are unchanged.
+            guard sessions.values.filter({ $0.ownerClientIP == ownerClientIP }).count < 8 else {
+                throw PlatformError("Too many media sessions for this viewer.", status: 429)
+            }
         } else { cloudLease = nil }
-        let id = UUID().uuidString
+        let id = cloudLease != nil ? (cloudSessionID ?? UUID().uuidString) : UUID().uuidString
+        guard sessions[id] == nil else { throw PlatformError("Duplicate session.", status: 409) }
         let transport = try backend.makeSession()
         transport.cloudLease = cloudLease
         let capture = MediaCapture(transport: transport)
@@ -464,7 +479,7 @@ private final class ActiveSession {
     let ownerClientIP: String?
     let clientID: String?
     private let controls: PlatformInputSession
-    private let cloudLease: CloudflareViewerLease?
+    fileprivate let cloudLease: CloudflareViewerLease?
 
     var didFinish: (() -> Void)?
     var didCaptureStop: (() -> Void)?

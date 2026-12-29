@@ -83,6 +83,8 @@ export class RelayState extends DurableObject {
       }
     }
     this.pending = new Map(); // rid -> { resolve, timer, ws }
+    // Count body reads and negotiating offers before the first await.
+    this.relayReservations = new Map();
     this.sessions = null;
     this.loginFailures = null;
     this.hostStatus = undefined;
@@ -189,6 +191,7 @@ export class RelayState extends DurableObject {
 
   dropHost(ws, revokeViewers = true) {
     if (ws !== this.hostWs) return; // stale callbacks cannot revoke a new host
+    this.cancelRelayReservations(r => r.context.ws === ws, 503, 'Host disconnected.');
     try { ws.serializeAttachment({ role: 'host', active: false }); } catch { /* closed */ }
     this.pending.forEach((entry, rid) => {
       if (entry.ws === ws) this.failPending(rid, 502, 'Host disconnected.');
@@ -208,6 +211,7 @@ export class RelayState extends DurableObject {
   // auth overlay (the doc's showAuth path). Media sessions die with the
   // host anyway; the viewer must re-authenticate and reconnect.
   async revokeViewerSessions() {
+    this.cancelRelayReservations(() => true, 401, 'Viewer authorization revoked.');
     if (!this.sessions) await this.loadState();
     if (!this.sessions || Object.keys(this.sessions).length === 0) return;
     this.sessions = {};
@@ -421,82 +425,122 @@ export class RelayState extends DurableObject {
       return jsonError('Host is not connected.', 503, 'host-offline');
     }
     if (!this.isActive(context)) return jsonError('Authentication required.', 401, 'authRequired');
-    if (this.pending.size >= MAX_IN_FLIGHT) {
+    if (this.relayReservations.size >= MAX_IN_FLIGHT) {
       return jsonError('Too many requests in flight.', 429, 'busy');
     }
-    let body;
-    try {
-      body = await readJsonBody(request);
-    } catch (err) {
-      if (err.status) return jsonError(err.message, err.status);
-      return jsonError('Invalid JSON body.', 400);
-    }
-    if (!this.isActive(context)) return jsonError('Authentication required.', 401, 'authRequired');
     const url = new URL(request.url);
     let path = nativePathOverride || url.pathname.replace(/^\/api\/relay(?=\/api\/|$)/, '');
     if (path === '/api/relay/offer') path = '/api/offer';
     if (!isRelayablePath(path, request.method)) return jsonError('Not relayable.', 400);
-
-    // Media session ownership: a session id is usable ONLY by the viewer
-    // whose successful /api/offer response created it (bound below). A
-    // fresh viewer with no bound sessions gets 403 and the request is
-    // NEVER forwarded to the host — no first-use adoption.
     const sessionMatch = /^\/api\/sessions\/([^/]+)(?:\/(audio|stream|display))?$/.exec(path);
-    if (sessionMatch && !this.ownsMediaSession(session, decodeURIComponent(sessionMatch[1]))) {
+    const sessionId = sessionMatch ? decodeURIComponent(sessionMatch[1]) : null;
+    if (sessionMatch && !this.ownsMediaSession(session, sessionId)) {
       return jsonError('Session belongs to another viewer.', 403, 'session-forbidden');
     }
-
+    const offer = path === '/api/offer';
+    const reservedOffers = [...this.relayReservations.values()].filter(r => r.offer && r.context.session === session).length;
+    if (offer && (session.sessionIds.length + reservedOffers >= 8)) {
+      return jsonError('Too many media sessions for this viewer.', 429, 'media-limit');
+    }
     const rid = crypto.randomUUID();
-    const frame = {
-      v: PROTOCOL_VERSION,
-      type: 'request',
-      rid,
-      viewerId: session.viewerId,
-      method: request.method,
-      path,
-      timeoutMs,
+    const reservation = { context, offer, abort: new AbortController() };
+    this.relayReservations.set(rid, reservation);
+    const cancel = (status, message) => {
+      if (reservation.abort.signal.aborted) return;
+      reservation.abort.abort(Object.assign(new Error(message), { status }));
+      if (this.pending.has(rid)) {
+        this.failPending(rid, status, message);
+        if (this.isActive(context)) this.send(context.ws,
+          { v: PROTOCOL_VERSION, type: 'error', rid, code: 'timeout', message: 'Viewer request cancelled.' });
+      }
     };
-    if (body !== undefined) frame.body = body;
-
-    if (byteLength(JSON.stringify(frame)) > MAX_FRAME_BYTES) return jsonError('Request frame too large.', 413);
-    // Body reads yield: recheck both the socket and the cap before reserving.
-    if (!this.hostWs || !this.hostReady) return jsonError('Host is not connected.', 503, 'host-offline');
-    if (this.pending.size >= MAX_IN_FLIGHT) return jsonError('Too many requests in flight.', 429, 'busy');
-
-    if (!this.isActive(context)) return jsonError('Authentication required.', 401, 'authRequired');
-    const ws = context.ws;
-    this.sendLease(session, ws);
-    const result = await new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(rid);
-        resolve({ status: 504, body: { error: 'Timed out waiting for host.', code: 'host-timeout' } });
-      }, timeoutMs);
-      this.pending.set(rid, { resolve, timer, ws, viewerId: session.viewerId, context });
-      this.send(ws, frame);
-    });
-    if (!this.isActive(context)) return jsonError('Authentication required.', 401, 'authRequired');
-    if (result.status === 504 && ws === this.hostWs) {
-      this.send(ws, { v: PROTOCOL_VERSION, type: 'error', rid, code: 'timeout', message: 'Viewer request timed out.' });
-    }
-    if (result.status >= 200 && result.status < 300 && ws === this.hostWs) {
-      if (path === '/api/offer' && result.body?.sessionID) {
-        this.bindMediaSession(session, String(result.body.sessionID));
-        await this.ctx.storage.put(STORE_KEY_SESSIONS, this.sessions);
+    reservation.cancel = cancel;
+    const timer = setTimeout(() => cancel(504, 'Timed out waiting for host.'), timeoutMs);
+    const onAbort = () => cancel(499, 'Viewer request cancelled.');
+    request.signal.addEventListener('abort', onAbort, { once: true });
+    if (request.signal.aborted) onAbort();
+    try {
+      let body;
+      try {
+        body = await readJsonBody(request, reservation.abort.signal);
+      } catch (err) {
+        if (!this.isActive(context)) return jsonError('Authentication required.', 401, 'authRequired');
+        if (err.status) return jsonError(err.message, err.status);
+        return jsonError('Invalid JSON body.', 400);
       }
-      if (sessionMatch && request.method === 'DELETE') {
-        session.sessionIds = session.sessionIds.filter((id) => id !== sessionMatch[1]);
-        await this.ctx.storage.put(STORE_KEY_SESSIONS, this.sessions);
+      if (!this.isActive(context)) return jsonError('Authentication required.', 401, 'authRequired');
+
+      // Media session ownership: a session id is usable ONLY by the viewer
+      // whose successful /api/offer response created it (bound below). A
+      // fresh viewer with no bound sessions gets 403 and the request is
+      // NEVER forwarded to the host — no first-use adoption.
+      if (sessionMatch && !this.ownsMediaSession(session, sessionId)) {
+        return jsonError('Session belongs to another viewer.', 403, 'session-forbidden');
       }
+
+      const frame = {
+        v: PROTOCOL_VERSION,
+        type: 'request',
+        rid,
+        viewerId: session.viewerId,
+        method: request.method,
+        path,
+        timeoutMs,
+      };
+      if (body !== undefined) frame.body = body;
+
+      if (byteLength(JSON.stringify(frame)) > MAX_FRAME_BYTES) return jsonError('Request frame too large.', 413);
+      // Body reads yield: keep the original authorization and host epoch fence.
+      if (!this.hostWs || !this.hostReady) return jsonError('Host is not connected.', 503, 'host-offline');
+      if (reservation.abort.signal.aborted) return jsonError('Viewer request cancelled.', reservation.abort.signal.reason.status);
+
+      if (!this.isActive(context)) return jsonError('Authentication required.', 401, 'authRequired');
+      const ws = context.ws;
+      this.sendLease(session, ws);
+      const result = await new Promise((resolve) => {
+        this.pending.set(rid, { resolve, ws, viewerId: session.viewerId, context });
+        this.send(ws, frame);
+      });
+      if (!this.isActive(context)) return jsonError('Authentication required.', 401, 'authRequired');
+      if (result.status >= 200 && result.status < 300 && ws === this.hostWs) {
+        if (offer) {
+          if (!this.bindMediaSession(session, result.body?.sessionID, reservation)) {
+            this.dropHost(ws); // never leave a successful unmanageable RTC
+            return jsonError('Invalid host offer response.', 502);
+          }
+          await this.ctx.storage.put(STORE_KEY_SESSIONS, this.sessions);
+        }
+      }
+      if (sessionMatch && request.method === 'DELETE' &&
+          ((result.status >= 200 && result.status < 300) || result.status === 404)) {
+        // Only this viewer's already-bound ID can reach the native DELETE.
+        session.sessionIds = session.sessionIds.filter((id) => id !== sessionId);
+        await this.ctx.storage.put(STORE_KEY_SESSIONS, this.sessions);
+        if (!this.isActive(context)) return jsonError('Authentication required.', 401, 'authRequired');
+        if (result.status === 404) return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
+      }
+      if (result.status === 502 && !this.hostWs) {
+        return jsonError('Host is not connected.', 503, 'host-offline');
+      }
+      if (!this.isActive(context)) return jsonError('Authentication required.', 401, 'authRequired');
+      // 204/304 responses must not carry a body.
+      if (result.status === 204 || result.status === 304) {
+        return new Response(null, { status: result.status, headers: { 'Cache-Control': 'no-store' } });
+      }
+      return jsonResponse(result.body ?? {}, result.status);
+    } finally {
+      clearTimeout(timer);
+      request.signal.removeEventListener('abort', onAbort);
+      this.relayReservations.delete(rid);
     }
-    if (result.status === 502 && !this.hostWs) {
-      return jsonError('Host is not connected.', 503, 'host-offline');
+  }
+
+  cancelRelayReservations(predicate, status, message) {
+    for (const [rid, reservation] of this.relayReservations) {
+      if (!predicate(reservation)) continue;
+      reservation.cancel(status, message);
+      this.relayReservations.delete(rid);
     }
-    if (!this.isActive(context)) return jsonError('Authentication required.', 401, 'authRequired');
-    // 204/304 responses must not carry a body.
-    if (result.status === 204 || result.status === 304) {
-      return new Response(null, { status: result.status, headers: { 'Cache-Control': 'no-store' } });
-    }
-    return jsonResponse(result.body ?? {}, result.status);
   }
 
   isActive(context, requireHost = true) {
@@ -520,6 +564,7 @@ export class RelayState extends DurableObject {
     const ws = this.hostWs, epoch = this.hostEpoch;
     // Invalidate immediately, before any storage/network await.
     delete this.sessions[token];
+    this.cancelRelayReservations(r => r.context.session === session, 401, 'Viewer authorization revoked.');
     for (const [rid, entry] of this.pending) {
       if (entry.viewerId === session.viewerId) this.failPending(rid, 401, 'Viewer authorization revoked.');
     }
@@ -555,11 +600,13 @@ export class RelayState extends DurableObject {
     return Array.isArray(session.sessionIds) && session.sessionIds.includes(sessionId);
   }
 
-  bindMediaSession(session, sessionId) {
-    if (!Array.isArray(session.sessionIds)) session.sessionIds = [];
-    if (!session.sessionIds.includes(sessionId) && session.sessionIds.length < 8) {
-      session.sessionIds.push(sessionId);
-    }
+  bindMediaSession(session, sessionId, reservation) {
+    if (!reservation.offer || !this.isActive(reservation.context) || reservation.abort.signal.aborted ||
+        typeof sessionId !== 'string' || !sessionId || sessionId.length > 128 ||
+        session.sessionIds.includes(sessionId) || session.sessionIds.length >= 8) return false;
+    reservation.offer = false;
+    session.sessionIds.push(sessionId);
+    return true;
   }
 
   // ---------------------------------------------------- WebSocket events
@@ -632,7 +679,9 @@ export class RelayState extends DurableObject {
     if (!entry) return;
     clearTimeout(entry.timer);
     this.pending.delete(rid);
-    entry.resolve({ status, body: { error: message, code: status === 401 ? 'authRequired' : 'host-disconnected' } });
+    const code = status === 401 ? 'authRequired' : status === 504 ? 'host-timeout' :
+      status === 499 ? 'request-cancelled' : 'host-disconnected';
+    entry.resolve({ status, body: { error: message, code } });
   }
 
   send(ws, obj) {
@@ -706,22 +755,37 @@ function sanitizeMessage(message) {
   return text.slice(0, 200);
 }
 
-async function readJsonBody(request) {
+async function readJsonBody(request, signal) {
+  if (signal?.aborted) throw signal.reason;
   const reader = request.body?.getReader();
   if (!reader) return undefined;
+  let rejectAbort;
+  const aborted = new Promise((_, reject) => { rejectAbort = reject; });
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+    rejectAbort(signal.reason);
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+  if (signal?.aborted) onAbort();
   const chunks = [];
   let size = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_FRAME_BYTES) {
-      await reader.cancel();
-      const err = new Error('Request body too large.');
-      err.status = 413;
-      throw err;
+  try {
+    while (true) {
+      const { done, value } = await Promise.race([reader.read(), aborted]);
+      if (signal?.aborted) throw signal.reason;
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_FRAME_BYTES) {
+        await reader.cancel();
+        const err = new Error('Request body too large.');
+        err.status = 413;
+        throw err;
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    reader.releaseLock();
   }
   const bytes = new Uint8Array(size);
   let offset = 0;
