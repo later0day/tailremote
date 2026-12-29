@@ -18,6 +18,39 @@ BOOTSTRAP = ROOT / "tailrtc/scripts/build_mbedtls_min.ps1"
 
 
 class CIDeliveryContractTest(unittest.TestCase):
+    def test_windows_apply_preflight_runs_by_default_and_routes_test_and_production_changes(self):
+        yml = CI.read_text()
+        web = yml[yml.index("  web-checks:"):yml.index("  worker-checks:")]
+        name = "Run portable Windows updater apply preflight"
+        self.assertIn("      - name: " + name, web)
+        block = _extract_step_block(web, name)
+        self.assertNotIn("if:", block)
+        self.assertNotIn("continue-on-error", block)
+        self.assertEqual(_extract_step_run(web, name).strip(),
+                         "python3 tests/windows/test_updater_apply_freshness.py")
+        paths = yml[yml.index("  push:"):yml.index("  workflow_dispatch:")]
+        self.assertIn("      - 'tests/windows/test_updater_apply_freshness.py'", paths)
+        self.assertIn("      - 'windows/host/updater/**'", paths)
+        run = _extract_step_run(yml, "Compute changed components")
+        for changed in ("tests/windows/test_updater_apply_freshness.py", "windows/host/updater/UpdaterApply.cpp",
+                        "windows/host/updater/Updater.cpp", "windows/host/updater/Updater.h",
+                        "windows/host/updater/UpdateChannel.h"):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _write_exe(root / "git", """
+                    #!/bin/bash
+                    if [[ "$1" == "cat-file" ]]; then exit 0; fi
+                    if [[ "$1" == "-c" && "$3" == "diff" ]]; then printf '%s\\n' "$CHANGED_PATH"; exit 0; fi
+                    exit 1
+                    """)
+                output = root / "output"
+                proc = subprocess.run(["bash", "-euo", "pipefail", "-c", run],
+                                      env={"PATH": f"{root}:/usr/bin:/bin", "EVENT_NAME": "push", "EVENT_BEFORE": "a" * 40,
+                                           "EVENT_FORCED": "false", "CHANGED_PATH": changed, "GITHUB_OUTPUT": str(output)},
+                                      text=True, capture_output=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn("web=true", output.read_text().splitlines())
+
     def test_updater_contracts_are_default_ci_and_sources_trigger_their_jobs(self):
         yml = CI.read_text()
         web = yml[yml.index("  web-checks:"):yml.index("  worker-checks:")]

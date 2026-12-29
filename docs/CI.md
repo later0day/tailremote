@@ -47,6 +47,11 @@ The existing Windows unit-test build registers `test_updater_channel`, linking
 the production JSON parser and keeping assertions enabled in Release; the
 Windows workflow already watches `windows/**` and `tests/windows/**` for push
 and PR events. Portable parser evidence is not a Windows/WinHTTP build result.
+The Ubuntu web job also runs `tests/windows/test_updater_apply_freshness.py`
+with the existing C++ compiler. It compiles the real apply preflight and version
+comparison, replacing only the PE-version read and staging side effects. The
+script and `windows/host/updater/**` trigger this job directly. Its four cases
+are portable policy checks, not Windows SDK, WinHTTP or installation tests.
 
 Publishing metadata rejects repositories other than `later0day/tailremote` and
 non-stable versions below `2.5.3` before authorizing builds or release writes.
