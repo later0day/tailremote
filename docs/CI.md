@@ -40,6 +40,23 @@ are available; this compiles and executes the production startup formatter
 with synthetic credentials. `tests/linux/**` and `linux/**` already route to
 that job. Neither regression needs production credentials or public media.
 
+Fork updater contracts use the existing jobs too: `tests/*.test.mjs` includes
+the five generator cases, and generator-only source changes explicitly trigger
+the web job. The Arch job runs the six production updater/parser/shell cases.
+The existing Windows unit-test build registers `test_updater_channel`, linking
+the production JSON parser and keeping assertions enabled in Release; the
+Windows workflow already watches `windows/**` and `tests/windows/**` for push
+and PR events. Portable parser evidence is not a Windows/WinHTTP build result.
+
+Publishing metadata rejects repositories other than `later0day/tailremote` and
+non-stable versions below `2.5.3` before authorizing builds or release writes.
+Non-publishing `test-signing` builds keep their development-version behavior.
+The same metadata version is passed to the macOS bundle, Windows package/build,
+Arch pkgver and Debian build/package. Both signed and external unsigned Windows
+artifact sets retain canonical versioned filenames. The manifest is a fork
+GitHub release asset; an optional R2 binary mirror is not an updater fallback
+or an official updates-domain publication.
+
 Both Windows workflows resolve the compiler through a temporary CMake probe
 before restoring Mbed TLS. The cache key and bootstrap stamp include the actual
 MSVC compiler version, full `cl.exe` file version and hash, Visual Studio

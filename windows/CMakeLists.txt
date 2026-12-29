@@ -223,6 +223,12 @@ if(TAILREMOTE_BUILD_TESTS)
   target_include_directories(test_json PRIVATE host host/json)
   add_test(NAME test_json COMMAND test_json)
 
+  add_executable(test_updater_channel ../tests/windows/updater_channel_contract.cpp host/json/Json.cpp)
+  target_include_directories(test_updater_channel PRIVATE host host/json)
+  # This contract uses assert; Release CTest must execute those assertions.
+  target_compile_options(test_updater_channel PRIVATE /UNDEBUG)
+  add_test(NAME test_updater_channel COMMAND test_updater_channel)
+
   add_executable(test_capture_fit tests/test_capture_fit.cpp)
   target_include_directories(test_capture_fit PRIVATE host)
   add_test(NAME test_capture_fit COMMAND test_capture_fit)

@@ -25,7 +25,7 @@ on:
           - signpath
         default: external
       publish_cloudflare:
-        description: 'Upload fallback binaries to Cloudflare R2'
+        description: 'Upload optional fork binary mirror (not an updater fallback)'
         type: boolean
         default: true
       draft:
@@ -55,7 +55,8 @@ jobs:
       draft: ${{ steps.v.outputs.draft }}
       publish_cloudflare: ${{ steps.v.outputs.publish_cloudflare }}
     steps:
-      - id: v
+      - name: Resolve fork release metadata
+        id: v
         shell: bash
         env:
           INPUT_VERSION: ${{ inputs.version }}
@@ -93,6 +94,21 @@ jobs:
             fi
           fi
           VERSION="${RAW#v}"
+          # Validate before builds or any release/tag write, rather than only
+          # discovering an ineligible channel/version at manifest generation.
+          if [[ "$POLICY" == "release-signing" ]]; then
+            python3 - "$VERSION" "$GITHUB_REPOSITORY" <<'PY'
+          import re, sys
+          version, repository = sys.argv[1:]
+          if repository != 'later0day/tailremote':
+              raise SystemExit('Release channel must be later0day/tailremote')
+          if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version):
+              raise SystemExit('Fork release requires a stable version >=2.5.3')
+          parts = tuple(map(int, version.split('.')))
+          if min(parts) < 0 or max(parts) > 2147483647 or parts < (2, 5, 3):
+              raise SystemExit('Fork release requires a stable version >=2.5.3')
+          PY
+          fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
           echo "signing_policy=${POLICY}" >> "$GITHUB_OUTPUT"
@@ -673,7 +689,7 @@ jobs:
             release-artifacts/tailremote_*.deb
             release-artifacts/SHA256SUMS.txt
 
-      - name: Generate updates.tailremote.com latest.json manifest
+      - name: Generate fork latest.json manifest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -706,11 +722,11 @@ jobs:
           if (problems.length) { console.error('latest.json cross-check failed:\n' + problems.join('\n')); process.exit(1); }
           console.log(`latest.json cross-check OK (${Object.keys(manifest.platforms).length} platforms)`);
           EOF
-          # Attach the manifest to the GitHub release so updates.tailremote.com
-          # can be repointed/proxied from a signed, attested source of truth.
+          # The fork updater reads this repository's GitHub latest-release
+          # asset directly; no official update domain or CDN fallback is used.
           gh release upload "$TAG" release-artifacts/latest.json --clobber
 
-      - name: Upload fallback binaries to Cloudflare R2 (if configured)
+      - name: Upload optional fork binary mirror to Cloudflare R2
         if: needs.meta.outputs.publish_cloudflare == 'true' && needs.meta.outputs.windows_signing == 'signpath'
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}

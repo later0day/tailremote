@@ -12,6 +12,7 @@ on:
       - 'workers/**'
       - 'scripts/minify-web.py'
       - 'scripts/minify_web_assets.py'
+      - 'scripts/generate-latest-json.mjs'
       - 'tests/*.test.mjs'
       - 'tests/web_smoke.py'
       - 'tests/session-cleanup-browser.py'
@@ -114,7 +115,7 @@ jobs:
                 linux=true
                 macos=true
                 ;;
-              tests/*.test.mjs|tests/web_smoke.py|tests/session-cleanup-browser.py|tests/e2e/smoke/*|tests/e2e/datachannel-recovery.test.mjs)
+              scripts/generate-latest-json.mjs|tests/*.test.mjs|tests/web_smoke.py|tests/session-cleanup-browser.py|tests/e2e/smoke/*|tests/e2e/datachannel-recovery.test.mjs)
                 web=true
                 ;;
               workers/*|tests/cloud-browser-smoke.py)
@@ -252,6 +253,10 @@ jobs:
       - name: Run Direct startup credential log regression
         run: |
           python3 tests/linux/test_direct_startup_log.py
+
+      - name: Run fork updater parser and shell contracts
+        run: |
+          python3 tests/linux/test_updater_channel.py
 
       - name: Build and test Linux host
         run: |
