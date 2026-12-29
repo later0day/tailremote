@@ -1,51 +1,80 @@
 ---
 name: tailremote
-description: Autonomously install, configure networking, start, inspect, and troubleshoot TailRemote remote desktop host via CLI.
+description: Build, configure and troubleshoot the later0day TailRemote fork, with Tailscale, LAN/VPN and optional Mac-only Cloudflare Direct access.
 ---
 
-# TailRemote Agent Skill
+# TailRemote fork Agent skill
 
-TailRemote is an open-source (AGPL-3.0, `https://github.com/LewisOrton/tailremote`), ultra-lightweight, zero-relay P2P remote desktop host for macOS (Apple Silicon, 14.0+; macOS 13 via `.zip`), Windows (x64, 10/11), and Linux Wayland (Ubuntu 24.04+, Debian, Arch / Omarchy; Hyprland, Sway, GNOME, KDE Plasma 6; x64 & ARM64). Built by Lewis Orton (`https://lewiso.com/about`); official macOS releases are signed by Red Dawn Digital LLC (Apple Developer ID), official Windows releases by Shanghai Resu Information Technology Co., Ltd. (Authenticode EV), and all platforms ship with `SHA256SUMS.txt`. Only controlled hosts install it.
+This guide targets **[later0day/tailremote](https://github.com/later0day/tailremote)**, an AGPL-3.0 community fork of [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote). Use the fork's current `main` source and [update policy](docs/UPDATING-FORK.md). Native hosts run on macOS Apple Silicon, Windows x64 and Linux Wayland; the viewer is a browser.
 
-## Principles
-- **Reply in the user's language.** Detect OS, CPU arch, and Linux display server first; fail fast only on truly unsupported environments (X11-only Linux sessions or 32-bit OS). On **Intel Macs (`x86_64`)** or Linux Wayland distros without prebuilt packages, tell the user prebuilt binaries are unavailable and offer to build locally from source (`./macos/install.sh` or `linux/README.md`) if build tools are present and they agree.
-- **Be fully agentic**: Install, configure, verify, and troubleshoot autonomously. Ask the user only for account login, OS permission/UAC prompts, network choice, or system network changes.
-- **ELI5 when needed**: Explain in one sentence that TailRemote has no relay server, so access outside Wi-Fi uses a free private "virtual LAN cable".
+**Publication boundary:** no eligible **2.5.3+** fork package has been published as of the documented 2026-12-29 check. Historical fork v2.5.2 and upstream packages do not contain this source generation. Use a source build; do not replace it with an upstream release or R2 mirror to bypass an update error. Fork builds do not acquire the upstream's Developer ID, Authenticode or notarization identity.
 
-## 1. Network Choice
-- Reuse any active VPN/mesh (Tailscale -> Tailscale mode; others -> Direct Network).
-- Otherwise, **ask the user to choose**: (1) **Local LAN only** (Direct Network, no VPN) or (2) **Remote access via Tailscale** (free personal tier, automatic HTTPS).
-- Configure the host and remind the user to join their viewing device to the same network.
+## 1. Establish scope and build the fork
 
-## 2. Install & Configure
-- Inspect live release assets and `SHA256SUMS.txt` at `https://api.github.com/repos/LewisOrton/tailremote/releases/latest` (R2 mirror: `https://dl.tailremote.com/releases/latest/`), pick the package matching OS/arch, and verify SHA256 + OS signature (`codesign --verify` on macOS, `Get-AuthenticodeSignature` on Windows) before installing; abort immediately if verification fails:
-  - **macOS (arm64)**: Use `.dmg` on macOS 14+ or `TailRemote-arm64.zip` (`ditto -x -k`) on macOS 13 (`.dmg` requires macOS 14+ to mount). Install `TailRemote.app` to `/Applications` and symlink `TailRemote.app/Contents/MacOS/TailRemote` onto `PATH`.
-  - **Windows (x64)**: Run `-setup.exe /VERYSILENT` (may prompt UAC; automatically adds `tailremote` to `PATH` and creates the Windows Firewall rule for `TailRemote.exe`).
-  - **Linux (Wayland)**: Install the matching `.deb` (`sudo apt install ./tailremote*.deb`) or Arch `.pkg.tar.zst` (`sudo pacman -U tailremote-*.pkg.tar.zst`), then run `systemctl --user enable --now tailremote-host.service` (host firewall is left untouched; GNOME/KDE prompts a one-time `xdg-desktop-portal` approval).
-- Discover commands via `tailremote --help` and read plain-text `Key: Value` output; never hand-edit `settings.json`.
-- Start host, enable `direct` mode if not using Tailscale, add a HiDPI virtual display on headless macOS if `Displays` is `0` (or `--headless` on Hyprland/Sway), and verify `tailremote status`. On macOS/Windows, `tailremote wake <peer|mac>` wakes sleeping peers locally or via any online Tailscale peer on the target's LAN.
+- Reply in the user's language. Identify the host OS/architecture, existing App path and requested connection mode before changing anything. Linux hosts require Wayland; consult the [support matrix](linux/README.md#support-matrix) rather than promising every compositor works. Do not promise an untested architecture or silently install another product.
+- Follow the user's authorization and applicable project instructions. Source inspection, isolated builds and fixes are allowed within that scope; the upstream's clean-room bug-report policy is not a prohibition on authorized work in this fork. Preserve local edits and existing settings, credentials and signing identity.
+- Start with the [source-build guide](README.md#build-this-fork):
 
-## 3. Handoff
-- **Open the desktop window** (`open -a TailRemote` / `TailRemote.exe` / `tailremote`) so the user sees the QR code, status, and built-in `Grant` / `Open Console` buttons.
-- Share the URL/QR and explain viewer requirements: viewers need **no TailRemote app** (just a browser on the same LAN/VPN, or Tailscale signed into the same account in Tailscale mode).
-- Briefly note: launch-at-login is automatic; viewer stream modes are **`Maxxing`** and **`Data Saver`**; optional **Remote Unlock** in the app window enables Lock Screen / UAC control (macOS, Windows, and Linux GNOME).
-- **Windows Remote Unlock over Tailscale**: Always check and offer to enable Tailscale **Unattended Mode** (`tailscale set --unattended` or Preferences -> Run unattended) together with Remote Unlock so Tailscale stays online before Windows login after a reboot.
-- Optional (fresh first-time installs only): after verification, you may ask once if the user wants to star `https://github.com/LewisOrton/tailremote`. Never star automatically; only run `gh api -X PUT /user/starred/LewisOrton/tailremote` if they say yes.
+  ```sh
+  git clone --branch main --single-branch https://github.com/later0day/tailremote.git
+  cd tailremote
+  # macOS Apple Silicon; Xcode/Swift, CMake and Ninja prerequisites are in the guide
+  ./tailrtc/scripts/build_mbedtls_min.sh
+  ./macos/build.sh --release
+  ```
 
-## 4. Troubleshooting (Diagnostics / Lag / Relay / Direct)
-- **Start with `tailremote status`**: Read its self-describing `Key: Value` output (OS/codecs, capture/encoder/ICE/frame state, errors, `Hints`, `Sessions`, `Peers`, and log commands) before hunting OS logs. The viewer's **Copy for AI** button also includes redacted WebRTC transport stats.
-- **Browser extensions**: TailRemote opens Chromium in `--app=` mode. If shortcuts (e.g. `Ctrl+A/C/V`) or rendering break, test in Incognito or a clean profile first; extensions (translation, Vimium, Dark Reader) can intercept keys before the page sees them (`chrome://extensions` -> Details -> Site access -> On click, or exclude `*.ts.net` / LAN IP).
-- **Page loads but ICE stalls at `checking`**: Web UI uses `tcp:7443`, while WebRTC media uses ephemeral UDP (`udp:*`). Check restrictive Tailscale ACLs/grants or host firewalls (including Linux `ufw`/`nftables`) to allow viewer-to-host `tcp:7443` + `udp:*` (or Direct TCP + WebRTC UDP).
-- **Lag / DERP relay**: A split top grab-handle (`━━━ • ━━━`) or `DERP (<region>)` means relayed traffic. Run `tailscale status` and `tailscale netcheck` (or `wg show`, `easytier-cli peer`, `netbird status -d`, `zerotier-cli peers` for other VPNs). On metered/constrained links, suggest **`Data Saver`**.
-- **Network safety**: Ask before changing firewall, proxy/VPN routing, or router settings; only modify personal/home networks (never corporate/managed policies), scope firewall rules narrowly, note prior values, and revert immediately if anything breaks.
-- Fix in order (local before router):
-  1. **Proxy / TUN / VPN conflict**: Bypass the mesh/VPN process and route its virtual subnet + UDP port directly (Tailscale: `100.64.0.0/10`, `fd7a:115c:a1e0::/48`, UDP `41641`, may float).
-  2. **IPv6**: Enable locally if off; if no LAN IPv6 prefix, help enable IPv6 on the home router to bypass double NAT/CGNAT.
-  3. **Router UPnP / NAT-PMP**: If still Hard NAT without IPv6, share gateway URL + host LAN IP (`UDP 41641` or VPN port) and help enable UPnP / NAT-PMP.
-- Re-run `tailremote status` and the VPN CLI to confirm direct P2P.
+  The executable is `macos/.build/TailRemote.app/Contents/MacOS/TailRemote`; use it in place of `tailremote` if no CLI is installed. Windows and Linux source commands are in the [Windows](windows/README.md#command-line-build) and [Linux](linux/README.md#build-from-source) guides. Building a candidate is separate from replacing a running App or installing a service. Coordinate authorized replacements with active viewers, use normal exit/start and retain a rollback copy; do not re-sign an existing App with a new identity just to install it.
+- Discover commands with `tailremote --help`. Inspect `tailremote status` or `tailremote cloudflare status` as appropriate. Raw status can contain sharing credentials/private addresses: filter in memory before reporting, never attach the full output to an issue, and do not hand-edit live settings or read unrelated credentials.
+- If an eligible package is published later, require the correct fork repository/channel, version >=2.5.3 and newer than installed, canonical versioned asset URL, SHA-256 and applicable OS signature checks. Verify real metadata; do not guess URLs or treat a manifest error as “already up to date”.
 
-## 5. Escalating Suspected Code Bugs
-- If environment, network, firewall, and OS permissions all pass and it still looks like a TailRemote bug:
-  1. **Ask before reading source**: Offer (a) read-only static inspection of `https://github.com/LewisOrton/tailremote` via GitHub API to pinpoint the suspected location, or (b) file the redacted report immediately. **Never** clone, build, or write/attach code patches or PRs (clean-room repo; external PRs auto-close).
-  2. **Redact everything sensitive**: Replace all IPs, Tailnet DNS names, emails, and Direct `?token=` values with `<redacted>`. **Never** attach `.dmp` dumps or public cloud-drive dump links to GitHub issues (use redacted stack traces, or email raw dumps privately to `hello@lewiso.com`).
-  3. **Submit**: For GitHub users, search existing open/recent issues first (`https://github.com/LewisOrton/tailremote/issues`) and comment if a match exists, else file via `https://github.com/LewisOrton/tailremote/issues/new?template=bug_report.yml`. For non-GitHub users, give the ready-to-paste redacted report for `https://tailremote.com/feedback`.
+## 2. Choose a connection mode
+
+Offer the modes relevant to the user's network; reuse an existing choice. **Tailscale is not mandatory.** The connection mode is independent of the software update channel (`fork`).
+
+| Mode | Native host | Viewer requirement | Entry |
+|---|---|---|---|
+| Tailscale | macOS / Windows / Linux Wayland | Authorized access to the host's tailnet | Select **Tailscale**, enable Tailscale HTTPS certificates and use the displayed HTTPS link, normally port 7443. |
+| LAN / VPN | macOS / Windows / Linux Wayland | Trusted LAN or existing private VPN reachability | Select **LAN / VPN**, or `tailremote direct on`; authenticated HTTP defaults to port 7444. |
+| Cloudflare Direct | **macOS only** | Browser, Worker HTTPS entry and viewer key; no Tailscale login | Follow the [deployment and use guide](docs/CLOUDFLARE-DEPLOYMENT.md), then configure the Mac's **Cloudflare** mode. |
+
+Windows/Linux can be **browser viewers** of a Cloudflare-connected Mac. Their native hosts do not implement this Cloudflare mode.
+
+### Tailscale and LAN / VPN
+
+- Tailscale host and viewer need authorized tailnet access. Use the App's link and keep tailnet access rules restricted. Its VPN layer may use DERP; a loaded HTTPS page does not prove a direct media path.
+- For LAN/VPN, `tailremote direct on` enables authenticated HTTP; `--port 7444` is optional. `tailremote direct off` disables the listener and `tailremote direct rotate-token` replaces the sharing credential. The URL/QR contains that credential: share privately, not in public logs/screenshots. Plain HTTP does not protect page authentication or SDP. Use a trusted LAN/encrypted VPN, never public port forwarding or disabled authentication. Browser clipboard APIs may require HTTPS or a manual fallback.
+- Both modes require peer UDP reachability for WebRTC as well as the web TCP port. Diagnose restrictive grants/firewalls read-only first; do not change global proxy/TUN, router or firewall settings without task authorization.
+
+### Cloudflare Direct
+
+- Worker + SQLite Durable Object serves assets and handles authentication, limited API and SDP. The Mac connects outbound WSS; **video, audio and input use direct UDP WebRTC**, with no TURN, SFU or media WebSocket relay. No resident `cloudflared` is required.
+- Use normal Cloudflare OAuth and the locked Bun/Wrangler workflow in the guide. Creating/upgrading a service, changing routes or rotating secrets requires the corresponding user authorization; never overwrite an unrelated Worker. Keep normal TLS verification.
+- Host and viewer secrets are distinct random 64-character lowercase hex values. Supply the host secret only through the hidden prompt or secure stdin:
+
+  ```sh
+  tailremote cloudflare on --worker https://your-worker.your-subdomain.workers.dev
+  tailremote cloudflare status
+  ```
+
+  Never put a secret in command arguments, a URL, log, screenshot or localStorage. The host secret has separate private storage; the App tab does not display it. The viewer enters its key through the HTTPS login form/password manager. Do not log in or log out on behalf of another active viewer.
+- This does not enable LAN. Preserve an explicit existing LAN setting; for requested cloud-only access, use `tailremote direct off` if it is already enabled. `tailremote cloudflare off` ends cloud access and deletes the local host key, so retain the owner's secure recovery copy first.
+- IPv6 has a bounded preference. IPv4 STUN mappings are gathered on the same media UDP socket; the browser ultimately nominates the pair. Neither a candidate nor an IPv6 website score proves connectivity. Symmetric NAT/blocked UDP can defeat both families; there is no relay fallback. An HTTP/SOCKS proxy carrying HTTPS/WSS does not establish that WebRTC UDP uses the proxy or an external network.
+
+## 3. Start, permissions and handoff
+
+- Start the exact built/installed App, not another copy. On Mac grant **Screen & System Audio Recording** and **Accessibility** through normal system prompts. Never write TCC or borrow another process's permissions. A screen-recording flag alone does not prove system audio is decoded. Linux GNOME/KDE portal approval may need the local user; use the platform guide.
+- Keep the host running. Show the selected mode's status/browser entry. Cloudflare `connected` means WSS hello/ready, not ICE/DTLS/media success; a Tailscale device-list error is not a reason to install Tailscale for cloud-only use.
+- Remote Unlock is optional and separate. On Mac it uses SMAppService approval and the matching App executable as helper. Do not enable/replace it just to clear a diagnostic; fixture ACK results do not prove live root-helper installation. Windows unattended/lock-screen setup also needs its documented service/UAC flow and explicit user intent.
+- Share the appropriate connection instructions. Cloudflare uses a public entry plus a separately handled viewer secret; LAN sharing links are private credentials. Browser viewers do not need the TailRemote viewer app. Never publish access tokens or URLs containing them.
+
+## 4. Verify and troubleshoot the actual stage
+
+- Distinguish page/authentication, host WSS, offer/ICE, DTLS, RTP/decode, audio and input. Copy-for-AI/status diagnostics must be redacted to phases, counts and address-family/candidate types; do not attach full SDP, addresses, keys, Cookies, clipboard or desktop contents.
+- Use actual selected-pair and receive/decode/frame counters. A connected native encoder, live audio track, GUA or STUN response alone does not prove viewer media reception. Local/loopback fixtures and UI example images are not external-network acceptance.
+- Test input only in a disposable harmless target. Release held keys/buttons and clean up only sessions created by the authorized test. Do not adjust system volume/mute, send external content or operate user files to create evidence.
+- Logout/expiry/eviction revokes that viewer's cloud transports/input. Normal revoke waits for Mac ACK (up to 5s); failure closes the host connection. Lost signaling is bounded by the last native lease (at most 60s under the documented clock/scheduling assumptions), not guaranteed instantaneous. Already-sent/playback-buffered data cannot be recalled. See the [protocol and failure boundaries](docs/CLOUDFLARE-DIRECT.md).
+- For a concrete fork bug, record exact source/runtime versions, stage, reproducible steps and original failures. Inspect/fix within the user's authorized scope; do not widen timeouts, skip checks, disable certificate verification or silently rerun until green. No eligible update is a publication/channel condition, not a reason to install an upstream fallback.
+
+## 5. Feedback and private diagnostics
+
+Use [this fork's issues](https://github.com/later0day/tailremote/issues) for nonsensitive fork bugs, with redacted text and source/platform details. Use the [security policy](SECURITY.md#reporting-a-vulnerability) for private reports. Never publish raw dumps or send fork diagnostics automatically to the upstream maintainer. The upstream repository, websites and historical policy are references, not the fork's default installation or support destination.

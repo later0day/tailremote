@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import Darwin
 import Foundation
@@ -63,7 +64,7 @@ final class CloudflareRelayClientTests: XCTestCase {
 
     @MainActor
     private func isolatedHost(noCandidates: Bool = false) -> HostController {
-        let displays = PlatformDisplays()
+        let displays = PlatformDisplays(settingsURL: scratch.appendingPathComponent("displays.json"))
         displays.displayResolver = { $0 == "fixture" ? 42 : nil }
         let media = MediaEngine(backend: TailRTCBackend(useSystemAudioCapture: false),
             offerNegotiator: { transport, options, _ in
@@ -80,11 +81,22 @@ final class CloudflareRelayClientTests: XCTestCase {
                 await Task.yield()
                 return MediaTransportAnswerResult(sdp: "isolated-answer",
                     captureLimits: .init(blockSize: 16, maxBlocksPerFrame: 8192, maxBlocksPerSecond: 245760))
-            })
+            }, activityHandler: { _ in })
+        let pasteboard = NSPasteboard(name: .init("TailRemote-cf-client-test-\(UUID())"))
         let host = HostController(displays: displays, media: media,
-            cloudflareSettingsURL: scratch.appendingPathComponent("settings.json"))
+            cloudflareSettingsURL: scratch.appendingPathComponent("settings.json"),
+            transfer: PlatformTransfer(pasteboard: pasteboard), directSettingsURL: SettingsStore.defaultURL)
+        host.wakeDisplay = {}
+        _ = host.media
+        media.onSessionCountChanged = nil
+        media.onAllSessionsClosed = nil
         addTeardownBlock {
-            await MainActor.run { host.media.endDirectViewers() }
+            await MainActor.run {
+                host.media.endDirectViewers()
+                host.media.endCloudViewers()
+                host.transfer.setWatching(false)
+                pasteboard.releaseGlobally()
+            }
             await host.waitForCancelledDisplayRestore()
         }
         return host

@@ -5,43 +5,24 @@ import XCTest
 
 @MainActor
 final class PlatformTransferTests: XCTestCase {
-    private var savedItems: [[NSPasteboard.PasteboardType: Data]] = []
+    private var pasteboard: NSPasteboard!
 
     override func setUp() async throws {
-        let pb = NSPasteboard.general
-        savedItems = (pb.pasteboardItems ?? []).map { item in
-            var map: [NSPasteboard.PasteboardType: Data] = [:]
-            for type in item.types {
-                if let data = item.data(forType: type) {
-                    map[type] = data
-                }
-            }
-            return map
-        }
+        pasteboard = NSPasteboard(name: .init("TailRemote-transfer-test-\(UUID())"))
     }
 
     override func tearDown() async throws {
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        if !savedItems.isEmpty {
-            let restored = savedItems.map { map -> NSPasteboardItem in
-                let item = NSPasteboardItem()
-                for (type, data) in map {
-                    item.setData(data, forType: type)
-                }
-                return item
-            }
-            pb.writeObjects(restored)
-        }
-        savedItems = []
+        pasteboard.clearContents()
+        pasteboard.releaseGlobally()
+        pasteboard = nil
     }
 
     func testPollEmitsClipboardRichForImagePasteboard() throws {
-        let transfer = PlatformTransfer()
+        let transfer = PlatformTransfer(pasteboard: pasteboard)
         var events: [Data] = []
         transfer.onClipboardEvent = { events.append($0) }
 
-        let pb = NSPasteboard.general
+        let pb = pasteboard!
         pb.clearContents()
         let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
         XCTAssertTrue(pb.setData(png, forType: .png))
@@ -53,11 +34,11 @@ final class PlatformTransferTests: XCTestCase {
     }
 
     func testPollEmitsClipboardRichForHtmlWithImageAndFallbackText() throws {
-        let transfer = PlatformTransfer()
+        let transfer = PlatformTransfer(pasteboard: pasteboard)
         var events: [Data] = []
         transfer.onClipboardEvent = { events.append($0) }
 
-        let pb = NSPasteboard.general
+        let pb = pasteboard!
         pb.clearContents()
         let html = #"hello<b>rich</b><img src="data:image/png;base64,iVBORw0KGgo=">"#
         XCTAssertTrue(pb.setString(html, forType: .html))
@@ -70,11 +51,11 @@ final class PlatformTransferTests: XCTestCase {
     }
 
     func testPollEmitsClipboardTextForPlainHtmlWithoutMedia() throws {
-        let transfer = PlatformTransfer()
+        let transfer = PlatformTransfer(pasteboard: pasteboard)
         var events: [Data] = []
         transfer.onClipboardEvent = { events.append($0) }
 
-        let pb = NSPasteboard.general
+        let pb = pasteboard!
         pb.clearContents()
         XCTAssertTrue(pb.setString("<b>hello</b>", forType: .html))
         XCTAssertTrue(pb.setString("hello", forType: .string))
@@ -85,7 +66,7 @@ final class PlatformTransferTests: XCTestCase {
     }
 
     func testSetClipboardContentPreservesHtmlAndTextViaController() async throws {
-        let controller = HostController()
+        let controller = HostController(transfer: PlatformTransfer(pasteboard: pasteboard))
         var events: [Data] = []
         controller.transfer.onClipboardEvent = { events.append($0) }
 
@@ -104,7 +85,7 @@ final class PlatformTransferTests: XCTestCase {
         let res = await controller.handle(req)
         XCTAssertEqual(res.status, 200)
 
-        let pb = NSPasteboard.general
+        let pb = pasteboard!
         XCTAssertEqual(pb.string(forType: .html), html)
         XCTAssertEqual(pb.string(forType: .string), "hellorich")
 
@@ -128,11 +109,11 @@ final class PlatformTransferTests: XCTestCase {
         let file2 = tmp.appendingPathComponent("two.bin")
         try Data("beta123".utf8).write(to: file2)
 
-        let transfer = PlatformTransfer()
+        let transfer = PlatformTransfer(pasteboard: pasteboard)
         var events: [Data] = []
         transfer.onClipboardEvent = { events.append($0) }
 
-        let pb = NSPasteboard.general
+        let pb = pasteboard!
         pb.clearContents()
         XCTAssertTrue(pb.writeObjects([dirURL as NSURL, emptyURL as NSURL, file1 as NSURL, file2 as NSURL]))
 
@@ -154,11 +135,11 @@ final class PlatformTransferTests: XCTestCase {
     }
 
     func testPollAndClipboardTextSkipConcealedAndTransientPasteboard() throws {
-        let transfer = PlatformTransfer()
+        let transfer = PlatformTransfer(pasteboard: pasteboard)
         var events: [Data] = []
         transfer.onClipboardEvent = { events.append($0) }
 
-        let pb = NSPasteboard.general
+        let pb = pasteboard!
         for marker in ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"] {
             pb.clearContents()
             let item = NSPasteboardItem()
@@ -212,7 +193,7 @@ final class PlatformTransferTests: XCTestCase {
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmp) }
 
-        let transfer = PlatformTransfer()
+        let transfer = PlatformTransfer(pasteboard: pasteboard)
         let r1 = try transfer.createUploadFile(
             filename: "invoice_\u{202E}gpj.exe",
             destination: "downloads",

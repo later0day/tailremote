@@ -15,6 +15,8 @@
 #include <tlhelp32.h>
 #include <algorithm>
 #include <cwchar>
+#include <cstdio>
+#include <cstddef>
 
 namespace tv::updater {
 namespace {
@@ -81,32 +83,115 @@ std::wstring createUpdateStagingDir() {
     return fs::createProtectedStagingDir(L"TailRemoteUpdate", false);
 }
 
-bool extractZipWithTar(const std::wstring& zipPath, const std::wstring& destDir, std::string& error) {
-    fs::removeAll(destDir);
-    fs::createDirectories(destDir);
+// All handles refer only to the suspended child created for this extraction.
+// Closing the job is a last-resort kill, not evidence that staging is safe.
+struct ExtractionProcess {
+    HANDLE job = nullptr;
+    PROCESS_INFORMATION child{};
+    bool assigned = false;
+
+    ExtractionProcess() = default;
+    ExtractionProcess(const ExtractionProcess&) = delete;
+    ExtractionProcess& operator=(const ExtractionProcess&) = delete;
+
+    ~ExtractionProcess() {
+        if (job) CloseHandle(job);
+        if (child.hThread) CloseHandle(child.hThread);
+        if (child.hProcess) CloseHandle(child.hProcess);
+    }
+
+    bool quiescent() const {
+        if (!child.hProcess || WaitForSingleObject(child.hProcess, 0) != WAIT_OBJECT_0) return false;
+        if (!assigned) return true;
+        // Accounting.ActiveProcesses can retain an exited process while its
+        // handles are held. A complete member list may therefore still name
+        // our signaled primary; no other member may remain unconfirmed.
+        struct ProcessList {
+            DWORD assigned = 0, count = 0;
+            ULONG_PTR ids[64]{};
+        } members;
+        static_assert(offsetof(ProcessList, ids) == offsetof(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList));
+        if (!QueryInformationJobObject(job, JobObjectBasicProcessIdList, &members, sizeof(members), nullptr) ||
+            members.count > 64 || members.count != members.assigned) return false;
+        const DWORD primary = GetProcessId(child.hProcess);
+        if (!primary) return false;
+        for (DWORD i = 0; i < members.count; ++i)
+            if (members.ids[i] != primary) return false;
+        return true;
+    }
+
+    bool waitUntilQuiescent(ULONGLONG deadline) const {
+        do {
+            if (quiescent()) return true;
+            if (GetTickCount64() >= deadline) return false;
+            Sleep(20);
+        } while (GetTickCount64() < deadline);
+        return quiescent();
+    }
+
+    bool stopAndWait(ULONGLONG deadline = 0) const {
+        // A failed termination request alone is inconclusive. Confirm both the
+        // exact process and, once assigned, every process in our private job.
+        if (!deadline) deadline = GetTickCount64() + 5000;
+        if (assigned) TerminateJobObject(job, ERROR_PROCESS_ABORTED);
+        else if (child.hProcess) TerminateProcess(child.hProcess, ERROR_PROCESS_ABORTED);
+        return waitUntilQuiescent(deadline);
+    }
+};
+
+bool extractZipWithTar(const std::wstring& zipPath, const std::wstring& destDir, std::string& error,
+                       bool* safeToCleanup = nullptr) {
+    if (safeToCleanup) *safeToCleanup = true; // no child yet
+    if (fs::isPathOrAncestorReparsePoint(destDir) ||
+        !fs::removeAll(destDir) || !fs::createDirectories(destDir)) {
+        error = "Could not prepare extraction folder";
+        return false;
+    }
 
     wchar_t sysDir[MAX_PATH]{};
     GetSystemDirectoryW(sysDir, ARRAYSIZE(sysDir));
     auto tarExe = fs::join(sysDir, L"tar.exe");
     std::wstring cmd = L"\"" + tarExe + L"\" -xf \"" + zipPath + L"\" -C \"" + destDir + L"\"";
 
+    ExtractionProcess owned;
+    owned.job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!owned.job || !SetInformationJobObject(owned.job, JobObjectExtendedLimitInformation,
+                                               &limits, sizeof(limits))) {
+        error = "Could not prepare extraction process job";
+        return false;
+    }
     STARTUPINFOW si{};
     si.cb = sizeof(si);
-    PROCESS_INFORMATION pi{};
     if (!CreateProcessW(tarExe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+                        CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &si, &owned.child)) {
         error = "Could not launch tar.exe to extract update";
         return false;
     }
-    DWORD wait = WaitForSingleObject(pi.hProcess, 60000);
-    DWORD exitCode = 1;
-    GetExitCodeProcess(pi.hProcess, &exitCode);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-    if (wait != WAIT_OBJECT_0 || exitCode != 0) {
-        error = "Failed to extract update archive";
+    if (safeToCleanup) *safeToCleanup = false;
+    ULONGLONG exitDeadline = 0;
+    auto failed = [&](const char* message) {
+        const bool stopped = owned.stopAndWait(exitDeadline);
+        if (safeToCleanup) *safeToCleanup = stopped;
+        error = stopped ? message : "Extraction process exit could not be confirmed; staging retained";
         return false;
-    }
+    };
+    if (!AssignProcessToJobObject(owned.job, owned.child.hProcess))
+        return failed("Could not contain extraction process");
+    owned.assigned = true;
+    if (ResumeThread(owned.child.hThread) == static_cast<DWORD>(-1))
+        return failed("Could not start extraction process");
+
+    const DWORD wait = WaitForSingleObject(owned.child.hProcess, 60000);
+    DWORD exitCode = 1;
+    const BOOL gotCode = GetExitCodeProcess(owned.child.hProcess, &exitCode);
+    if (wait != WAIT_OBJECT_0 || !gotCode || exitCode != 0)
+        return failed("Failed to extract update archive");
+    exitDeadline = GetTickCount64() + 5000;
+    if (!owned.waitUntilQuiescent(exitDeadline))
+        return failed("Failed to extract update archive");
+    if (safeToCleanup) *safeToCleanup = true;
     return true;
 }
 
@@ -203,56 +288,229 @@ void startTailRemoteService() {
     CloseServiceHandle(scm);
 }
 
-bool copyDirectoryWithRetry(const std::wstring& src, const std::wstring& dst, bool hardenForService) {
-    if (fs::isPathOrAncestorReparsePoint(src) || fs::hasReparsePointInTree(src) ||
-        fs::isPathOrAncestorReparsePoint(dst)) {
-        return false;
-    }
-    bool allOk = true;
-    const bool enumOk = fs::forEachRecursive(src, [&](const fs::DirEntry& entry) {
-        if (entry.isReparsePoint()) {
-            allOk = false;
-            return false;
-        }
-        auto target = fs::join(dst, entry.relPath);
-        if (fs::exists(target) && fs::isReparsePoint(target)) {
-            allOk = false;
-            return false;
-        }
-        if (entry.isDirectory()) {
-            if (!fs::createDirectories(target)) {
-                allOk = false;
-                return false;
-            }
-            if (hardenForService && !fs::applyProtectedInstallSecurity(target, true)) {
-                allOk = false;
-                return false;
-            }
-            return true;
-        }
-        fs::createDirectories(fs::parentPath(target));
-        bool copied = false;
-        for (int attempt = 0; attempt < 15; ++attempt) {
-            if (CopyFileW(entry.path.c_str(), target.c_str(), FALSE)) {
-                copied = true;
-                break;
-            }
-            Sleep(300);
-        }
-        if (!copied) {
-            allOk = false;
-            return false;
-        }
-        if (hardenForService && !fs::applyProtectedInstallSecurity(target, false)) {
-            allOk = false;
-            return false;
-        }
-        return true;
-    });
-    return enumOk && allOk;
+struct PortableCopyResult {
+    bool installed = false;
+    bool restored = true;
+    std::wstring recoveryDir;
+};
+
+struct PortableEntry {
+    std::wstring relative, backup;
+    bool directory = false, existed = false, dirty = false, created = false, payload = true;
+    DWORD attributes = 0;
+    std::vector<BYTE> security;
+};
+
+bool writeRecoveryFile(const std::wstring& path, const void* data, DWORD size) {
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const bool ok = WriteFile(file, data, size, &written, nullptr) && written == size && FlushFileBuffers(file);
+    CloseHandle(file);
+    return ok;
 }
 
-bool waitForInstallerProcess(HANDLE proc, std::string& error) {
+std::wstring createRecoveryDirectory(const std::wstring& source) {
+    const auto parent = fs::parentPath(source);
+    if (fs::isPathOrAncestorReparsePoint(parent)) return {};
+    const bool elevated = fs::isCurrentProcessElevated();
+    const auto sddl = fs::buildProtectedStagingSddl(elevated, elevated ? std::wstring{} : fs::currentUserSidString());
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (sddl.empty() || !ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &sd, nullptr)) return {};
+    SECURITY_ATTRIBUTES sa{sizeof(sa), sd, FALSE};
+    std::wstring result;
+    for (unsigned i = 0; i < 16; ++i) {
+        auto path = fs::join(parent, L"rollback-" + fs::randomHexNonce());
+        if (CreateDirectoryW(path.c_str(), &sa)) { result = std::move(path); break; }
+        if (GetLastError() != ERROR_ALREADY_EXISTS) break;
+    }
+    LocalFree(sd);
+    return result;
+}
+
+constexpr SECURITY_INFORMATION kRecoverySecurity =
+    OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+
+bool snapshotSecurity(const std::wstring& path, PortableEntry& entry) {
+    DWORD size = 0;
+    GetFileSecurityW(path.c_str(), kRecoverySecurity, nullptr, 0, &size);
+    if (!size || size > 1024 * 1024) return false;
+    entry.security.resize(size);
+    return GetFileSecurityW(path.c_str(), kRecoverySecurity, entry.security.data(), size, &size) != FALSE;
+}
+
+bool restoreSecurity(const std::wstring& path, const PortableEntry& entry) {
+    SECURITY_DESCRIPTOR_CONTROL control{};
+    DWORD revision = 0;
+    if (entry.security.empty() || !GetSecurityDescriptorControl(
+            const_cast<BYTE*>(entry.security.data()), &control, &revision)) return false;
+    const auto flags = kRecoverySecurity | ((control & SE_DACL_PROTECTED)
+        ? PROTECTED_DACL_SECURITY_INFORMATION : UNPROTECTED_DACL_SECURITY_INFORMATION);
+    return SetFileSecurityW(path.c_str(), flags, const_cast<BYTE*>(entry.security.data())) &&
+           SetFileAttributesW(path.c_str(), entry.attributes);
+}
+
+bool copyFileWithRetry(const std::wstring& source, const std::wstring& target, bool newFile = false) {
+    for (unsigned attempt = 0; attempt < 15; ++attempt) {
+        if (fs::isPathOrAncestorReparsePoint(source) || fs::isPathOrAncestorReparsePoint(target)) return false;
+        if (CopyFileW(source.c_str(), target.c_str(), newFile)) return true;
+        Sleep(300);
+    }
+    return false;
+}
+
+PortableCopyResult copyDirectoryWithRetry(const std::wstring& src, const std::wstring& dst, bool hardenForService) {
+    PortableCopyResult result;
+    const auto sourceRoot = fs::canonicalPath(src), targetRoot = fs::canonicalPath(dst);
+    if (sourceRoot.empty() || targetRoot.empty() || detail::pathsEquivalent(src, dst) ||
+        fs::isPathWithinRoot(sourceRoot, targetRoot) || fs::isPathWithinRoot(targetRoot, sourceRoot) ||
+        fs::isPathOrAncestorReparsePoint(src) || fs::hasReparsePointInTree(src) ||
+        fs::isPathOrAncestorReparsePoint(dst) || !fs::isDirectory(dst)) return result;
+
+    // Freeze the complete write set, including all directories, before making
+    // recovery files. Never enumerate recovery material as new payload.
+    std::vector<PortableEntry> entries(1);
+    entries.front().directory = true; // existing target root (ACL may change)
+    bool valid = true;
+    const bool enumerated = fs::forEachRecursive(src, [&](const fs::DirEntry& item) {
+        if (item.isReparsePoint() || !fs::isSafeRelative(item.relPath) ||
+            (!item.isDirectory() && !item.isRegularFile())) { valid = false; return false; }
+        PortableEntry entry;
+        entry.relative = item.relPath;
+        entry.directory = item.isDirectory();
+        entries.push_back(std::move(entry));
+        return true;
+    });
+    if (!enumerated || !valid) return result;
+    if (hardenForService) {
+        // Directory hardening can propagate inheritable ACEs to files that are
+        // not in the new package. Snapshot their security too, without copying
+        // or deleting their contents.
+        const bool targetEnumerated = fs::forEachRecursive(dst, [&](const fs::DirEntry& item) {
+            if (item.isReparsePoint()) { valid = false; return false; }
+            const auto present = std::find_if(entries.begin(), entries.end(), [&](const auto& entry) {
+                return _wcsicmp(entry.relative.c_str(), item.relPath.c_str()) == 0;
+            });
+            if (present == entries.end()) {
+                PortableEntry entry;
+                entry.relative = item.relPath;
+                entry.directory = item.isDirectory();
+                entry.payload = false;
+                entries.push_back(std::move(entry));
+            }
+            return true;
+        });
+        if (!targetEnumerated || !valid) return result;
+    }
+    std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
+        if (a.directory != b.directory) return a.directory;
+        return a.relative.size() < b.relative.size(); // parents before children
+    });
+    for (auto& entry : entries) {
+        const auto target = fs::join(dst, entry.relative);
+        if (fs::isPathOrAncestorReparsePoint(target)) return result;
+        const DWORD attr = GetFileAttributesW(target.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES) {
+            const DWORD err = GetLastError();
+            if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) return result;
+        } else {
+            if ((attr & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) ||
+                ((attr & FILE_ATTRIBUTE_DIRECTORY) != 0) != entry.directory) return result;
+            entry.existed = true;
+            entry.attributes = attr;
+            if (!snapshotSecurity(target, entry)) return result;
+        }
+    }
+    result.recoveryDir = createRecoveryDirectory(src);
+    if (result.recoveryDir.empty()) return result;
+    // A complete on-disk plan and ACL snapshots remain available even if a
+    // rollback operation fails. They are outside the payload write set.
+    std::wstring plan = L"\xFEFF" L"TailRemote portable recovery v1\r\nTarget: " + dst + L"\r\n";
+    bool prepared = true;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        auto& entry = entries[i];
+        const auto index = std::to_wstring(i);
+        entry.backup = fs::join(result.recoveryDir, index + L".old");
+        if (entry.payload && entry.existed && !entry.directory &&
+            !copyFileWithRetry(fs::join(dst, entry.relative), entry.backup, true)) { prepared = false; break; }
+        if (entry.existed && !writeRecoveryFile(fs::join(result.recoveryDir, index + L".security"),
+                entry.security.data(), static_cast<DWORD>(entry.security.size()))) { prepared = false; break; }
+        plan += index + (entry.payload ? L" PAYLOAD " : L" SECURITY_ONLY ") +
+            (entry.directory ? L" DIR " : L" FILE ") +
+            (entry.existed ? L"OLD " : L"NEW ") + std::to_wstring(entry.attributes) + L" " + entry.relative + L"\r\n";
+    }
+    if (prepared) prepared = writeRecoveryFile(fs::join(result.recoveryDir, L"plan.txt"),
+        plan.data(), static_cast<DWORD>(plan.size() * sizeof(wchar_t)));
+    if (!prepared) { fs::removeAll(result.recoveryDir); return result; }
+
+    bool applied = true;
+    for (auto& entry : entries) {
+        if (!entry.payload) continue;
+        const auto target = fs::join(dst, entry.relative);
+        if (fs::isPathOrAncestorReparsePoint(target)) { applied = false; break; }
+        if (entry.directory) {
+            if (!entry.existed) {
+                if (!CreateDirectoryW(target.c_str(), nullptr)) { applied = false; break; }
+                entry.created = true;
+            }
+            if (hardenForService) {
+                entry.dirty = true; // even a failed hardening may change ACLs
+                if (!fs::applyProtectedInstallSecurity(target, true)) { applied = false; break; }
+            }
+        } else {
+            entry.dirty = true; // CopyFile may create/truncate before failing
+            if (!copyFileWithRetry(fs::join(src, entry.relative), target) ||
+                (hardenForService && !fs::applyProtectedInstallSecurity(target, false))) { applied = false; break; }
+        }
+    }
+    if (applied) {
+        result.installed = true;
+        fs::removeAll(result.recoveryDir);
+        return result;
+    }
+
+    for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
+        auto& entry = *it;
+        if (!entry.dirty && !entry.created) continue;
+        const auto target = fs::join(dst, entry.relative);
+        if (fs::isPathOrAncestorReparsePoint(target)) { result.restored = false; continue; }
+        bool restored = true;
+        if (entry.existed) {
+            if (!entry.directory) {
+                const DWORD attr = GetFileAttributesW(target.c_str());
+                if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_READONLY))
+                    restored = SetFileAttributesW(target.c_str(), attr & ~FILE_ATTRIBUTE_READONLY) != FALSE;
+                if (restored) restored = copyFileWithRetry(entry.backup, target);
+            }
+        } else if (entry.directory) {
+            restored = !entry.created || RemoveDirectoryW(target.c_str()) != FALSE;
+        } else {
+            const DWORD attr = GetFileAttributesW(target.c_str());
+            if (attr != INVALID_FILE_ATTRIBUTES) {
+                restored = !(attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT));
+                if (restored && (attr & FILE_ATTRIBUTE_READONLY))
+                    restored = SetFileAttributesW(target.c_str(), attr & ~FILE_ATTRIBUTE_READONLY) != FALSE;
+                if (restored) restored = DeleteFileW(target.c_str()) != FALSE;
+            } else restored = GetLastError() == ERROR_FILE_NOT_FOUND || GetLastError() == ERROR_PATH_NOT_FOUND;
+        }
+        result.restored = result.restored && restored;
+    }
+    // Restore directory security parent-first, then file security, so later
+    // inheritance propagation cannot undo an already-restored child ACL.
+    for (const auto& entry : entries) {
+        if (!entry.existed || (!hardenForService && !entry.dirty)) continue;
+        const auto target = fs::join(dst, entry.relative);
+        const bool secured = !fs::isPathOrAncestorReparsePoint(target) && restoreSecurity(target, entry);
+        result.restored = result.restored && secured;
+    }
+    if (result.restored) fs::removeAll(result.recoveryDir);
+    else std::fwprintf(stderr, L"Portable update rollback incomplete; recovery retained: %ls\n", result.recoveryDir.c_str());
+    return result;
+}
+
+bool waitForInstallerProcess(HANDLE proc, std::string& error, DWORD* confirmedExit = nullptr) {
+    if (confirmedExit) *confirmedExit = STILL_ACTIVE;
     if (!proc) {
         error = "Installer process handle unavailable";
         return false;
@@ -261,6 +519,7 @@ bool waitForInstallerProcess(HANDLE proc, std::string& error) {
     DWORD exitCode = 1;
     BOOL gotCode = GetExitCodeProcess(proc, &exitCode);
     CloseHandle(proc);
+    if (confirmedExit && wait == WAIT_OBJECT_0 && gotCode) *confirmedExit = exitCode;
     if (wait == WAIT_TIMEOUT) {
         error = "Update installer timed out";
         return false;
@@ -270,6 +529,13 @@ bool waitForInstallerProcess(HANDLE proc, std::string& error) {
         return false;
     }
     return true;
+}
+
+void cleanupFailedPortableHelper(const std::wstring& updateDir, DWORD confirmedExit, std::string& error) {
+    // 1 is a confirmed clean failure/rollback; 2 means recovery is incomplete.
+    // Timeout/unknown exit must not delete live or unique recovery data.
+    if (confirmedExit == 1) fs::removeAll(updateDir);
+    else error += "; recovery folder retained: " + i18n::toUtf8(updateDir);
 }
 
 } // namespace
@@ -551,9 +817,11 @@ ApplyResult downloadAndApplyUpdate(const UpdateInfo& info,
     // Portable zip update flow
     const auto stageDir = fs::join(updateDir, L"stage-" + std::to_wstring(GetCurrentProcessId()));
     std::string extractErr;
-    if (!extractZipWithTar(downloadPath, stageDir, extractErr)) {
-        fs::removeAll(updateDir);
+    bool extractionStopped = false;
+    if (!extractZipWithTar(downloadPath, stageDir, extractErr, &extractionStopped)) {
+        if (extractionStopped) fs::removeAll(updateDir);
         res.error = extractErr;
+        if (!extractionStopped) res.error += "; recovery folder: " + i18n::toUtf8(updateDir);
         return res;
     }
     if (fs::hasReparsePointInTree(stageDir)) {
@@ -596,10 +864,12 @@ ApplyResult downloadAndApplyUpdate(const UpdateInfo& info,
         return res;
     }
     CloseHandle(pi.hThread);
-    if (!waitForInstallerProcess(pi.hProcess, res.error)) {
-        fs::removeAll(updateDir);
+    DWORD helperExit = STILL_ACTIVE;
+    if (!waitForInstallerProcess(pi.hProcess, res.error, &helperExit)) {
+        cleanupFailedPortableHelper(updateDir, helperExit, res.error);
         return res;
     }
+    fs::removeAll(updateDir);
     res.ok = true;
     return res;
 }
@@ -638,23 +908,19 @@ int runApplyUpdate(const std::vector<std::wstring>& args) {
     bool serviceWasRunning = stopTailRemoteServiceIfRunning();
     const bool hardenForService =
         fs::isCurrentProcessElevated() && fs::isTrustedServiceDirectory(targetDir);
-    bool ok = true;
-    if (hardenForService) {
-        ok = fs::applyProtectedInstallSecurity(targetDir, true);
-    }
-    if (ok) {
-        ok = copyDirectoryWithRetry(sourceDir, targetDir, hardenForService);
-    }
+    const auto copied = copyDirectoryWithRetry(sourceDir, targetDir, hardenForService);
+    const bool ok = copied.installed;
     if (ok) ensureFirewallRules(fs::join(targetDir, L"TailRemote.exe"));
 
-    if (serviceWasRunning) {
+    // No automatic restart after a failed update, including a clean rollback.
+    if (ok && serviceWasRunning) {
         startTailRemoteService();
         if (relaunchPanel) {
             auto hostExe = fs::join(targetDir, L"TailRemote.exe");
             if (fs::exists(hostExe))
                 ShellExecuteW(nullptr, L"open", hostExe.c_str(), L"--panel", targetDir.c_str(), SW_SHOWNORMAL);
         }
-    } else {
+    } else if (ok) {
         auto hostExe = fs::join(targetDir, L"TailRemote.exe");
         if (fs::exists(hostExe)) {
             ShellExecuteW(nullptr, L"open", hostExe.c_str(), relaunchPanel ? nullptr : L"--tray",
@@ -663,6 +929,7 @@ int runApplyUpdate(const std::vector<std::wstring>& args) {
     }
 
     // Best-effort cleanup of staging directory
+    if (!copied.restored) return 2; // caller must retain the recovery folder
     auto parent = fs::parentPath(sourceDir);
     if (fs::filename(parent).starts_with(L"stage-"))
         fs::removeAll(parent);

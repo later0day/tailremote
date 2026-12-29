@@ -338,8 +338,8 @@ jobs:
     if: >-
       needs.changes.outputs.macos == 'true' &&
       (github.repository != 'LewisOrton/tailremote-dev' || github.event_name == 'workflow_dispatch')
-    # Capacity retries use the other pool without running the test suite twice.
-    runs-on: ${{ github.run_attempt == 2 && 'macos-26' || 'macos-15' }}
+    # Keep bounded retries on Xcode 16.4 / SDK 15.5 across standard pools.
+    runs-on: ${{ github.run_attempt == 2 && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 20
     steps:
       - name: Checkout repository
@@ -348,9 +348,27 @@ jobs:
       - name: Identify macOS Xcode for the thin-LTO cache
         id: xcode
         run: |
+          set -euo pipefail
+          export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
+          unset SDKROOT
+          [[ -d "$DEVELOPER_DIR" ]]
           XCODE_INFO=$(xcodebuild -version)
-          [[ -n "$XCODE_INFO" ]]
+          [[ "$XCODE_INFO" == $'Xcode 16.4\n'* ]]
+          SDK_PATH=$(xcrun --sdk macosx --show-sdk-path)
+          [[ -d "$SDK_PATH" ]]
+          SDK_VERSION=$(xcrun --sdk "$SDK_PATH" --show-sdk-version)
+          [[ "$SDK_VERSION" == "15.5" ]]
+          export SDKROOT="$SDK_PATH"
           echo "$XCODE_INFO"
+          echo "macOS SDK: $SDK_VERSION; arch: $(uname -m)"
+          echo "SDKROOT=$SDKROOT"
+          xcrun clang --version
+          xcrun swift --version
+          {
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR"
+            echo "SDKROOT=$SDKROOT"
+            echo "MACOSX_DEPLOYMENT_TARGET=13.0"
+          } >> "$GITHUB_ENV"
           VER=$(printf '%s\n' "$XCODE_INFO" | tr '\n' '-' | tr -cs 'A-Za-z0-9._-' '_')
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
 

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import XCTest
 @testable import TailRemote
@@ -12,7 +13,9 @@ final class CloudflareWorkerdTests: XCTestCase {
         regression.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         regression.arguments = ["python3", "-m", "unittest", "-v", "tests/macos/test_cloud_browser_lifecycle.py"]
         regression.currentDirectoryURL = root
+        let regressionExit = observeFixtureExit(regression)
         try regression.run()
+        addTeardownBlock { await finishFixtureProcess(regression, exit: regressionExit) }
         try await eventually("Browser fixture lifecycle regression timed out", timeout: 40) { !regression.isRunning }
         XCTAssertEqual(regression.terminationStatus, 0, "Browser fixture lifecycle regression failed")
     }
@@ -22,12 +25,14 @@ final class CloudflareWorkerdTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("TailRemote-workerd-\(UUID())")
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: scratch) }
         let readyFile = scratch.appendingPathComponent("ready.json")
         let logFile = scratch.appendingPathComponent("workerd.log")
         FileManager.default.createFile(atPath: logFile.path, contents: nil)
         let log = try FileHandle(forWritingTo: logFile)
-        defer { try? log.close() }
+        addTeardownBlock {
+            try log.close()
+            try FileManager.default.removeItem(at: scratch)
+        }
         let worker = Process()
         worker.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         worker.arguments = ["node", root.appendingPathComponent("workers/test/serve.mjs").path]
@@ -35,13 +40,16 @@ final class CloudflareWorkerdTests: XCTestCase {
         var environment = ProcessInfo.processInfo.environment
         environment["CF_TEST_READY_PATH"] = readyFile.path
         environment["WRANGLER_SEND_METRICS"] = "false"
+        environment["CF_TEST_SHUTDOWN_STDIN"] = "1"
         worker.environment = environment
         worker.standardOutput = log
         worker.standardError = log
+        let workerInput = Pipe()
+        worker.standardInput = workerInput
+        let workerExit = observeFixtureExit(worker)
         try worker.run()
-        defer {
-            if worker.isRunning { worker.terminate() }
-            worker.waitUntilExit()
+        addTeardownBlock {
+            await finishFixtureProcess(worker, exit: workerExit, input: workerInput.fileHandleForWriting)
         }
         try await eventually("workerd fixture did not become ready (run bun install in workers/)") {
             worker.isRunning && FileManager.default.fileExists(atPath: readyFile.path)
@@ -151,7 +159,9 @@ final class CloudflareWorkerdTests: XCTestCase {
         browser.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         browser.arguments = ["python3", root.appendingPathComponent("tests/cloud-browser-smoke.py").path, base.absoluteString]
         browser.environment = environment
+        let browserExit = observeFixtureExit(browser)
         try browser.run()
+        addTeardownBlock { await finishFixtureProcess(browser, exit: browserExit) }
         // The browser runs in its own process; keep the Swift actor executor
         // free to serve API requests while it drives the page.
         try await eventually("Browser integration timed out", timeout: 40) { !browser.isRunning }
@@ -197,4 +207,36 @@ func eventually(_ message: String, timeout: TimeInterval = 10,
     }
     XCTFail(message)
     throw TimeoutError(message)
+}
+
+// Observe before run/first await, including a child that exits immediately.
+// Cleanup never blocks the executor in Process.waitUntilExit().
+private func observeFixtureExit(_ process: Process) -> Locked<Int32?> {
+    let exit = Locked<Int32?>(nil)
+    process.terminationHandler = { exit.value = $0.terminationStatus }
+    return exit
+}
+
+private func finishFixtureProcess(_ process: Process, exit: Locked<Int32?>, input: FileHandle? = nil) async {
+    if let input {
+        do { try input.close() }
+        catch { XCTFail("Could not close owned fixture stdin: \(error)") }
+    }
+    func wait(_ seconds: Int) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        while exit.value == nil && ContinuousClock.now < deadline {
+            do { try await Task.sleep(for: .milliseconds(10)) }
+            catch { return false }
+        }
+        return exit.value != nil
+    }
+    if !(await wait(2)) {
+        XCTFail("Owned fixture did not finish within its cleanup deadline")
+        _ = Darwin.kill(process.processIdentifier, SIGTERM)
+        if !(await wait(2)) {
+            _ = Darwin.kill(process.processIdentifier, SIGKILL)
+            if !(await wait(1)) { XCTFail("Owned fixture remained alive after SIGKILL") }
+        }
+    }
+    XCTAssertEqual(exit.value, 0, "Owned fixture must complete disposal and exit cleanly")
 }

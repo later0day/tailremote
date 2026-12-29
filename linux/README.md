@@ -1,8 +1,14 @@
 # Linux host
 
+This is the **later0day/tailremote** fork. Use current `main` and the [source-build instructions](#build-from-source): no eligible **2.5.3+** fork packages are published as of the documented 2026-12-29 check. Historical v2.5.2 and upstream packages do not include the current source; no official/R2 updater fallback is used. See the [fork update policy](../docs/UPDATING-FORK.md).
+
+The Linux **native host** uses Tailscale or LAN/VPN. Linux can be a **browser viewer** of a Cloudflare-connected Mac; native Cloudflare hosting is Mac-only. See the [three-mode overview](../README.md#choose-a-connection-mode).
+
 Native C11 Wayland host with PipeWire audio, Wayland/portal capture and input, hardware HEVC/H.264 encoding (NVENC, VA-API, and x264/OpenH264 software fallback), native Wayland Hub UI, clipboard sync (`wl-clipboard`), sleep inhibit, Wake-on-LAN, and in-app updates.
 
 ## Install
+
+Until an eligible fork release exists, build from source below. The package commands here are for a future reviewed package whose version, repository/channel, canonical URL and SHA-256 satisfy the update policy; they are not instructions to install an old or upstream binary.
 
 - **Arch Linux / Omarchy (x86_64):**
   ```sh
@@ -21,7 +27,7 @@ Enable HTTPS Certificates in your [Tailscale Admin Console](https://login.tailsc
 
 ### Tested & Supported
 
-These environments are actively tested on real x86_64 and ARM64 (`.deb`) setups and receive full bugfix support:
+The following environments and feature matrix are retained from the **upstream support reference**. They describe intended platform capability, not fresh full Wayland/desktop acceptance of this fork. Source-level/native contract results and remaining gaps are listed in the [validation index](../docs/CLOUDFLARE-DIRECT-VALIDATION.md#current-source-baseline):
 
 | Environment | Packaging | Capture & Input | Audio | Virtual Display | Hardware Video |
 | :--- | :--- | :--- | :---: | :---: | :--- |
@@ -48,7 +54,7 @@ May work via standard Wayland protocols, without per-compositor guarantees:
 
 ## Requesting New Distros or Compositors
 
-To keep issues organized, please upvote or comment on the pinned **[Linux Support Tracking Issue (#1)](https://github.com/LewisOrton/tailremote/issues/1)** for additional distributions, package formats (`.rpm`, Nix, Flatpak), Wayland compositors, or architectures. Open a separate issue only for concrete bugs on **Tested & Supported** setups above.
+For fork-specific problems, use [later0day/tailremote Issues](https://github.com/later0day/tailremote/issues), with redacted diagnostics; security reports follow the [private-report policy](../SECURITY.md#reporting-a-vulnerability). For the upstream project’s platform roadmap, the retained reference is **[Linux Support Tracking Issue (#1)](https://github.com/LewisOrton/tailremote/issues/1)** for additional distributions, package formats (`.rpm`, Nix, Flatpak), Wayland compositors, or architectures. Open a separate issue only for concrete bugs on **Tested & Supported** setups above.
 
 ## Build from source
 

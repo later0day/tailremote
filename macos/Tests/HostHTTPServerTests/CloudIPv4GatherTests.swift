@@ -24,7 +24,7 @@ final class CloudIPv4GatherTests: XCTestCase {
             seen = transport
             transport.cloudSTUNResolver = { await probe.resolve() }
             return try await transport.negotiateOffer(options, onNegotiated: nil)
-        })
+        }, activityHandler: { _ in })
         grant(media)
         let task = offer(media)
         let deadline = ContinuousClock.now + .seconds(2)
@@ -62,7 +62,7 @@ final class CloudIPv4GatherTests: XCTestCase {
                 seen = transport
                 transport.cloudSTUNResolver = { [.init(address: "127.0.0.1", port: port)] }
                 return try await transport.negotiateOffer(options, onNegotiated: nil)
-            })
+            }, activityHandler: { _ in })
             grant(media)
             let task = offer(media)
             let deadline = ContinuousClock.now + .seconds(2)
@@ -120,7 +120,7 @@ final class CloudIPv4GatherTests: XCTestCase {
             seen = transport
             transport.cloudSTUNResolver = { [] }
             return try await transport.negotiateOffer(options, onNegotiated: nil)
-        })
+        }, activityHandler: { _ in })
         defer { media.endCloudViewers() }
         grant(media)
         let sdp = Self.sdp + "a=candidate:v4 1 udp 2122260223 127.0.0.1 \(UInt16(bigEndian: a4.sin_port)) typ host\n" +

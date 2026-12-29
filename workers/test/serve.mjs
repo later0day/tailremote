@@ -37,6 +37,15 @@ if (process.env.CF_TEST_READY_PATH) {
 } else {
   console.log(`Local test Worker: ${url}`);
 }
-async function stop() { control?.close(); await mf.dispose(); process.exit(0); }
+let stopping;
+function stop() {
+  return stopping ??= (async () => { control?.close(); await mf.dispose(); process.exit(0); })();
+}
+// Native test owners can close their private stdin pipe and await disposal,
+// without racing the dependency's process-wide signal exit hooks.
+if (process.env.CF_TEST_SHUTDOWN_STDIN === '1') {
+  process.stdin.once('end', () => { void stop(); });
+  process.stdin.resume();
+}
 process.on('SIGTERM', stop);
 process.on('SIGINT', stop);

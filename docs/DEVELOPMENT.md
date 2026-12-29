@@ -1,6 +1,8 @@
 # Development, Packaging & Testing
 
-This document covers building TailRemote from source, signing/notarizing macOS releases, and running end-to-end tests.
+This document covers source builds, optional release packaging and tests for **later0day/tailremote**. Start with current `main` and the [fork build entry](../README.md#build-this-fork); no eligible 2.5.3+ fork packages are currently published. The signing/notarization steps below require your own authorized identity and do not claim an officially signed fork release. See the [update policy](UPDATING-FORK.md).
+
+Tailscale and LAN/VPN hosts span macOS, Windows and Linux Wayland. Cloudflare Direct native hosting is Mac-only, with browsers on the other systems as viewers; it is an optional [separate deployment](CLOUDFLARE-DEPLOYMENT.md), not a build prerequisite.
 
 ---
 

@@ -1,4 +1,7 @@
+import AppKit
+import Darwin
 import Foundation
+import os
 import XCTest
 @testable import TailRemote
 
@@ -240,17 +243,20 @@ private final class RevocationRecorder {
 private final class RevocationFixture {
     let scratch: URL
     let worker: Process
+    private let workerExit: RevocationWorkerExit
+    private let workerInput: FileHandle
     let http: URLSession
     let base: URL
     let controlBase: URL
     let host: HostController
     let relay: CloudflareRelayClient
     let recorder: RevocationRecorder
+    private var stopTask: Task<Void, Never>?
     let offerBody: [String: Any] = ["sdp": "isolated-negotiation", "displayID": "fixture", "fps": 30, "audio": false]
 
-    private init(scratch: URL, worker: Process, http: URLSession, base: URL, controlBase: URL,
+    private init(scratch: URL, worker: Process, workerExit: RevocationWorkerExit, workerInput: FileHandle, http: URLSession, base: URL, controlBase: URL,
                  host: HostController, relay: CloudflareRelayClient, recorder: RevocationRecorder) {
-        self.scratch = scratch; self.worker = worker; self.http = http; self.base = base
+        self.scratch = scratch; self.worker = worker; self.workerExit = workerExit; self.workerInput = workerInput; self.http = http; self.base = base
         self.controlBase = controlBase; self.host = host; self.relay = relay; self.recorder = recorder
     }
 
@@ -264,11 +270,16 @@ private final class RevocationFixture {
         FileManager.default.createFile(atPath: logFile.path, contents: nil)
         let log = try FileHandle(forWritingTo: logFile)
         let worker = Process()
+        let workerExit = RevocationWorkerExit()
+        worker.terminationHandler = { process in workerExit.finished(status: process.terminationStatus) }
+        let workerInput = Pipe()
+        worker.standardInput = workerInput
         worker.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         worker.arguments = ["node", root.appendingPathComponent("workers/test/serve.mjs").path]
         worker.currentDirectoryURL = root
         var env = ProcessInfo.processInfo.environment
         env["CF_TEST_READY_PATH"] = readyFile.path; env["CF_TEST_CONTROL"] = "1"
+        env["CF_TEST_SHUTDOWN_STDIN"] = "1"
         worker.environment = env; worker.standardOutput = log; worker.standardError = log
         try worker.run()
         let deadline = Date().addingTimeInterval(10)
@@ -276,7 +287,8 @@ private final class RevocationFixture {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
         guard FileManager.default.fileExists(atPath: readyFile.path) else {
-            worker.terminate(); worker.waitUntilExit(); throw MediaError("workerd fixture failed to start")
+            _ = await stopWorker(worker, input: workerInput.fileHandleForWriting, exit: workerExit)
+            throw MediaError("workerd fixture failed to start")
         }
         try log.close()
         let ready = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: readyFile)) as? [String: String])
@@ -292,9 +304,18 @@ private final class RevocationFixture {
             recorder.negotiationFinished = true
             return MediaTransportAnswerResult(sdp: "must-not-escape-after-revoke", captureLimits:
                 .init(blockSize: 16, maxBlocksPerFrame: 8192, maxBlocksPerSecond: 245760))
-        })
-        let displays = PlatformDisplays(); displays.displayResolver = { $0 == "fixture" ? 42 : nil }
-        let host = HostController(displays: displays, media: media, cloudflareSettingsURL: scratch.appendingPathComponent("settings.json"))
+        }, activityHandler: { _ in })
+        let displays = PlatformDisplays(settingsURL: scratch.appendingPathComponent("displays.json"))
+        displays.displayResolver = { $0 == "fixture" ? 42 : nil }
+        let directSettings = scratch.appendingPathComponent("direct.json")
+        try SettingsStore.saveDirectNetwork(.init(enabled: false), to: directSettings)
+        let pasteboard = NSPasteboard(name: .init("TailRemote-revocation-\(UUID())"))
+        let host = HostController(displays: displays, media: media, cloudflareSettingsURL: scratch.appendingPathComponent("settings.json"),
+                                  transfer: PlatformTransfer(pasteboard: pasteboard), directSettingsURL: directSettings)
+        host.wakeDisplay = {}
+        _ = host.media
+        media.onSessionCountChanged = nil
+        media.onAllSessionsClosed = nil
         host.cloudflareIPv6Provider = { ["2600:1700:1c00:8f00::42"] }
         let relay = CloudflareRelayClient(config: .init(enabled: true, workerURL: base.absoluteString),
             secret: String(repeating: "a", count: 64),
@@ -304,7 +325,8 @@ private final class RevocationFixture {
             onViewerRevoke: { id in await MainActor.run {
                 recorder.failRevocation ? false : media.revokeCloudViewer(id)
             } })
-        let fixture = RevocationFixture(scratch: scratch, worker: worker, http: http, base: base, controlBase: control,
+        let fixture = RevocationFixture(scratch: scratch, worker: worker, workerExit: workerExit,
+                                        workerInput: workerInput.fileHandleForWriting, http: http, base: base, controlBase: control,
                                         host: host, relay: relay, recorder: recorder)
         await relay.start()
         try await fixture.eventually { await relay.state.phase == .connected }
@@ -355,13 +377,63 @@ private final class RevocationFixture {
     }
 
     func stop() async {
+        if let stopTask { await stopTask.value; return }
+        let task = Task { await self.stopOnce() }
+        stopTask = task
+        await task.value
+    }
+
+    private static func stopWorker(_ worker: Process, input: FileHandle, exit: RevocationWorkerExit) async -> Bool {
+        do { try input.close() }
+        catch { XCTFail("could not close owned workerd stdin: \(error)") }
+        let termDeadline = DispatchTime.now() + 2
+        while !exit.hasExited && DispatchTime.now() < termDeadline {
+            do { try await Task.sleep(for: .milliseconds(10)) }
+            catch { break }
+        }
+        if !exit.hasExited {
+            XCTFail("owned workerd fixture did not finish stdin shutdown within 2 seconds")
+            _ = Darwin.kill(worker.processIdentifier, SIGTERM)
+            let signalDeadline = DispatchTime.now() + 2
+            while !exit.hasExited && DispatchTime.now() < signalDeadline {
+                do { try await Task.sleep(for: .milliseconds(10)) }
+                catch { break }
+            }
+        }
+        if !exit.hasExited {
+            _ = Darwin.kill(worker.processIdentifier, SIGKILL)
+            let killDeadline = DispatchTime.now() + 1
+            while !exit.hasExited && DispatchTime.now() < killDeadline {
+                do { try await Task.sleep(for: .milliseconds(10)) }
+                catch { break }
+            }
+        }
+        guard exit.hasExited else {
+            XCTFail("owned workerd fixture remained alive after SIGKILL")
+            return false
+        }
+        XCTAssertEqual(exit.exitStatus, 0, "owned worker must complete disposal and exit cleanly")
+        return true
+    }
+
+    private func stopOnce() async {
         recorder.resume()
         await relay.stop()
         host.media.endCloudViewers()
         await host.waitForCancelledDisplayRestore()
+        host.transfer.pasteboard.releaseGlobally()
         http.invalidateAndCancel()
-        if worker.isRunning { worker.terminate() }
-        worker.waitUntilExit()
-        try? FileManager.default.removeItem(at: scratch)
+        // Yield the MainActor so Foundation can deliver child completion.
+        // Repeated stop calls share the same cleanup; none block waitUntilExit.
+        if await Self.stopWorker(worker, input: workerInput, exit: workerExit) { try? FileManager.default.removeItem(at: scratch) }
     }
+}
+
+/// Observe termination before run/first await; do not depend on a MainActor
+/// waitUntilExit run loop or on polling Foundation's isRunning cache.
+private final class RevocationWorkerExit: @unchecked Sendable {
+    private let status = OSAllocatedUnfairLock<Int32?>(initialState: nil)
+    var hasExited: Bool { status.withLock { $0 != nil } }
+    var exitStatus: Int32? { status.withLock { $0 } }
+    func finished(status: Int32) { self.status.withLock { $0 = status } }
 }

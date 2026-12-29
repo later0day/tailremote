@@ -15,11 +15,12 @@ async function within(promise, ms) {
   } finally { clearTimeout(timer); }
 }
 
-function serve(readyPath, barrier = false) {
+function serve(readyPath, barrier = false, shutdownStdin = false) {
   const child = fork(new URL('./serve.mjs', import.meta.url), [], {
     execArgv: barrier ? ['--import', new URL('./ready-write-barrier.mjs', import.meta.url).href] : [],
-    env: { ...process.env, CF_TEST_READY_PATH: readyPath, CF_TEST_CONTROL: '1', WRANGLER_SEND_METRICS: 'false' },
-    stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    env: { ...process.env, CF_TEST_READY_PATH: readyPath, CF_TEST_CONTROL: '1',
+      CF_TEST_SHUTDOWN_STDIN: shutdownStdin ? '1' : '0', WRANGLER_SEND_METRICS: 'false' },
+    stdio: [shutdownStdin ? 'pipe' : 'ignore', 'ignore', 'pipe', 'ipc'],
   });
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', data => { stderr += data; });
@@ -27,6 +28,7 @@ function serve(readyPath, barrier = false) {
     child.once('error', reject);
     child.once('exit', (code, signal) => resolve({ code, signal }));
   });
+  const closed = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
   async function stop() {
     if (child.exitCode === null && child.signalCode === null) {
       if (child.connected) child.send('finish');
@@ -35,8 +37,30 @@ function serve(readyPath, barrier = false) {
       catch { child.kill('SIGKILL'); await within(exited, 2000); }
     }
   }
-  return { child, exited, stop, stderr: () => stderr };
+  return { child, exited, closed, stop, stderr: () => stderr };
 }
+
+test('opt-in stdin EOF disposes the real worker before clean exit and stdio close', { timeout: 12000 }, async t => {
+  const scratch = await mkdtemp(path.join(tmpdir(), 'tailremote-worker-stop-'));
+  let fixture;
+  t.after(async () => {
+    try { await fixture?.stop(); }
+    finally { await rm(scratch, { recursive: true, force: true }); }
+  });
+  const ready = path.join(scratch, 'ready.json');
+  fixture = serve(ready, false, true);
+  const deadline = performance.now() + 7000;
+  while (true) {
+    try { JSON.parse(await readFile(ready, 'utf8')); break; }
+    catch (error) {
+      if (error.code !== 'ENOENT' || performance.now() >= deadline) throw error;
+      await delay(5);
+    }
+  }
+  fixture.child.stdin.end();
+  assert.deepEqual(await within(fixture.exited, 2000), { code: 0, signal: null });
+  assert.deepEqual(await within(fixture.closed, 1000), { code: 0, signal: null });
+});
 
 test('ready handshake hides controlled empty and partial writes before publishing a complete record', { timeout: 10000 }, async t => {
   const scratch = await mkdtemp(path.join(tmpdir(), 'tailremote-ready-'));

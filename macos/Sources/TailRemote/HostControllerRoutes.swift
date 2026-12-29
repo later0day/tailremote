@@ -179,7 +179,7 @@ extension HostController {
 
     @inline(never)
     private func parseOffer(_ req: HostRequest) throws -> ParsedOffer {
-        PlatformPower.wakeDisplay()
+        wakeDisplay()
         let o = try JSONObject.decode(req.body)
         guard let sdp = o["sdp"] as? String,
               let displayID = o["displayID"] as? String,
@@ -242,7 +242,7 @@ extension HostController {
                 hostIPs = cloudCandidates ?? []
                 viewer = nil
             } else if req.direct {
-                guard let hostIP = DirectNetwork.resolveHostIP(hostHeader: req.hostHeader, clientIP: req.clientIP) else {
+                guard let hostIP = directHostIPResolver(req.hostHeader, req.clientIP) else {
                     throw PlatformError("No active IPv4 interface available for Direct Network.", status: 500)
                 }
                 hostIPs = [hostIP]
@@ -359,7 +359,7 @@ extension HostController {
             throw PlatformError("Supply finite x and y coordinates.", status: 400)
         }
         let displayID = displayParam.flatMap { displays.resolve($0) } ?? CGMainDisplayID()
-        let probed = await dropProbe.probe(normX: normX, normY: normY, displayID: displayID)
+        let probed = await dropTargetAction(normX, normY, displayID)
         if probed.kind == "folder", let folderPath = probed.path {
             transfer.registerProbedFolder(folderPath)
         }

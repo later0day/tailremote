@@ -21,10 +21,10 @@ final class PlatformTransfer {
     private nonisolated static let concealedPasteboardType = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
     private nonisolated static let transientPasteboardType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
     private var timer: Timer?
-    var pasteboard: NSPasteboard = .general {
+    var pasteboard: NSPasteboard {
         didSet { lastChangeCount = pasteboard.changeCount }
     }
-    private var lastChangeCount = NSPasteboard.general.changeCount
+    private var lastChangeCount: Int
     private var downloads: [String: DownloadEntry] = [:]
     private var downloadOrder: [String] = []
     private struct DirReservationEntry {
@@ -45,6 +45,11 @@ final class PlatformTransfer {
     private nonisolated static let maxProbedFolders = 64
     private nonisolated static let probedFolderTTL: TimeInterval = 15 * 60
     var onClipboardEvent: ((Data) -> Void)?
+
+    init(pasteboard: NSPasteboard = .general) {
+        self.pasteboard = pasteboard
+        self.lastChangeCount = pasteboard.changeCount
+    }
 
     func setWatching(_ active: Bool) {
         if active {

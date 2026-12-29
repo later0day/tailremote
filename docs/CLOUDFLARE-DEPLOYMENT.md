@@ -2,11 +2,11 @@
 
 本指南适用于本 fork 的 **macOS 被控端 + 浏览器控制端**。Cloudflare Worker、SQLite Durable Object 和同源 web assets 负责鉴权、有限 API 和 SDP；Mac 主动连出 WSS。画面、系统音频和输入仍走 UDP WebRTC P2P，不需要 Tailscale 登录、常驻 cloudflared、TURN、SFU 或媒体 WebSocket 中继。
 
-这里的 Worker URL 是**远控连接入口**；软件更新仍属于独立的 [`later0day/tailremote` / `fork` 渠道](UPDATING-FORK.md)。全部域名、版本 ID 和路径均为占位示例，不是一个共享公共远控服务。不要使用历史 fork v2.5.2 或官方包替代本分支源码。
+这里的 Worker URL 是**远控连接入口**；软件更新仍属于独立的 [`later0day/tailremote` / `fork` 渠道](UPDATING-FORK.md)。部署步骤的域名和路径使用占位示例；第7节另列明确时点的真实版本收据。这不是一个共享公共远控服务。不要使用历史 fork v2.5.2 或官方包替代本分支源码。
 
 ## 1. 固定源码和工具
 
-先按 [README 源码构建入口](../README.md#build-this-fork)检出 `feature/cloudflare-ipv6-direct`。在拟发布的精确提交、干净工作树上操作；Worker 与 `web/` 应来自同一提交。准备 Node.js 22+、Bun（验收使用1.3.5）；Wrangler版本由 `workers/package.json` 和 `workers/bun.lock` 固定，不使用临时 npx 安装：
+先按 [README 源码构建入口](../README.md#build-this-fork)检出当前 `main`（旧 feature 分支保留为历史快照）。在拟发布的精确提交、干净工作树上操作；Worker 与 `web/` 应来自同一提交。准备 Node.js 22+、Bun（验收使用1.3.5）；Wrangler版本由 `workers/package.json` 和 `workers/bun.lock` 固定，不使用临时 npx 安装：
 
 ```sh
 cd workers

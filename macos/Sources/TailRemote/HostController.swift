@@ -13,14 +13,19 @@ final class HostController {
         return "desktop"
     }()
     let displays: PlatformDisplays
-    let transfer = PlatformTransfer()
+    let transfer: PlatformTransfer
     let dropProbe = DropTargetProbe()
     var nativeFileDrag = NativeFileDrag()
 
     private let providedMedia: MediaEngine?
+    private let directSettingsURL: URL
 
-    init(displays: PlatformDisplays? = nil, media: MediaEngine? = nil, cloudflareSettingsURL: URL = SettingsStore.defaultURL) {
+    init(displays: PlatformDisplays? = nil, media: MediaEngine? = nil, cloudflareSettingsURL: URL = SettingsStore.defaultURL,
+         transfer: PlatformTransfer? = nil, directSettingsURL: URL = SettingsStore.defaultURL) {
         self.displays = displays ?? PlatformDisplays()
+        self.transfer = transfer ?? PlatformTransfer()
+        self.directSettingsURL = directSettingsURL
+        self.directConfig = SettingsStore.loadDirectNetwork(from: directSettingsURL)
         self.providedMedia = media
         self.cloudflareSettingsURL = cloudflareSettingsURL
         self.cloudflareConfig = CloudflareRelayConfig.load(from: cloudflareSettingsURL)
@@ -29,12 +34,18 @@ final class HostController {
         guard let self else { return false }
         return await self.dropProbe.pasteAt(normX: normX, normY: normY, displayID: displayID)
     }
+    lazy var dropTargetAction: @MainActor (Double, Double, CGDirectDisplayID) async -> DropTargetResult =
+        dropProbe.probe(normX:normY:displayID:)
     var deviceName: String { Host.current().localizedName ?? "Mac" }
     var access: TSAccess?
     var peersDiscoverer: (@Sendable ([TSAccess.Node], Bool) async throws -> [[String: Any]])?
     var networkError: String?
     var displayError: String?
-    var directConfig: DirectNetworkConfig = SettingsStore.loadDirectNetwork()
+    var wakeDisplay: () -> Void = { PlatformPower.wakeDisplay() }
+    var directHostIPResolver: @Sendable (String?, String?) -> String? = {
+        DirectNetwork.resolveHostIP(hostHeader: $0, clientIP: $1)
+    }
+    var directConfig: DirectNetworkConfig
     private var directListening = false
     var directError: String?
 
@@ -175,7 +186,7 @@ final class HostController {
                 return
             }
             do {
-                try SettingsStore.saveDirectNetwork(next)
+                try SettingsStore.saveDirectNetwork(next, to: self.directSettingsURL)
                 if !next.enabled || next.token != self.directConfig.token {
                     self.media.endDirectViewers()
                 }

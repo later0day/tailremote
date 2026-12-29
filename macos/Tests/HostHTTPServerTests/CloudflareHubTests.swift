@@ -30,7 +30,7 @@ final class CloudflareHubTests: XCTestCase {
         provider: @escaping @MainActor () async -> CloudflareRelayClient.ConnectionState = { .init(phase: .connected, lastError: nil) },
         sync: ((@escaping @MainActor () -> Void) -> Void)? = nil
     ) -> HubViewModel {
-        let model = HubViewModel(host: host, updater: AppUpdater(executableURLProvider: { nil }), savedShareTab: saved, cloudflareStateProvider: provider,
+        let model = HubViewModel(host: host, updater: AppUpdater(executableURLProvider: { nil }), initialStatus: .init(screenRecording: true, launchAtLogin: false), savedShareTab: saved, cloudflareStateProvider: provider,
                                  onSyncTailnet: sync ?? { $0() }, onOpenPeer: { _ in }, onPeersUpdated: { _ in }, readRecent: { [:] })
         model.serviceHooks.saveShareTab = { _ in }
         model.serviceHooks.copyBrowserLink = { _ in XCTFail("Unexpected real clipboard action") }

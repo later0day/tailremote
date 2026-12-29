@@ -38,6 +38,7 @@ final class MediaEngine {
         ((CaptureLimits) async throws -> Void)?) async throws -> MediaTransportAnswerResult
     private let backend: TailRTCBackend
     private let offerNegotiator: OfferNegotiator
+    private let activityHandler: ((Int) -> Void)?
     private var sessions: [String: ActiveSession] = [:]
     private var cloudLeases: [String: CloudflareViewerLease] = [:]
     private var activity: NSObjectProtocol?
@@ -131,6 +132,11 @@ final class MediaEngine {
     }
 
     private func updateActivity() {
+        if let activityHandler {
+            activityHandler(sessions.count)
+            onSessionCountChanged?(sessions.count)
+            return
+        }
         PlatformPower.setSessionActive(!sessions.isEmpty)
         onSessionCountChanged?(sessions.count)
         if sessions.isEmpty {
@@ -150,8 +156,12 @@ final class MediaEngine {
         }
     }
 
-    init(backend: TailRTCBackend = TailRTCBackend(useSystemAudioCapture: true), offerNegotiator: OfferNegotiator? = nil) {
+    /// An embedded engine may supply its own activity lifecycle instead of
+    /// installing system power/display observers. Session callbacks still run.
+    init(backend: TailRTCBackend = TailRTCBackend(useSystemAudioCapture: true), offerNegotiator: OfferNegotiator? = nil,
+         activityHandler: ((Int) -> Void)? = nil) {
         self.backend = backend
+        self.activityHandler = activityHandler
         self.offerNegotiator = offerNegotiator ?? { transport, options, prepared in
             try await transport.negotiateOffer(options, onNegotiated: prepared)
         }
@@ -197,7 +207,9 @@ final class MediaEngine {
 
     func endDirectViewers() {
         var ids: [String] = []
-        for (id, session) in sessions where session.direct { ids.append(id) }
+        // Cloud uses the direct transport too, but its authority is the
+        // server-installed lease. LAN changes must not revoke that authority.
+        for (id, session) in sessions where session.direct && session.cloudLease == nil { ids.append(id) }
         for id in ids { close(sessionID: id) }
     }
 

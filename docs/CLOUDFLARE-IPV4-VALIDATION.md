@@ -2,6 +2,8 @@
 
 日期：2026-12-29，Asia/Shanghai。起点 `cef659e25f9878654dbecec2f4f220a4fc33f367`，分支 `feature/cloudflare-ipv6-direct`。本地提交号、候选签名和实际运行切换另记于临时目录最终收据，不以旧 App 的通过日志代替新代码。
 
+本文为当时IPv4实现、02:44–02:46切换及随后单bit修复的**历史记录**。后续main源码/311验证与修复中阶段见[当前证据索引](CLOUDFLARE-DIRECT-VALIDATION.md#current-source-baseline)，后续Worker发布见[部署第7节](CLOUDFLARE-DEPLOYMENT.md#deployment-20261229)。不将下文的旧运行包/旧Worker当成此刻状态。
+
 ## 实现
 
 真实 host IPv4 STUN gather 使用同一媒体 UDP socket，来源/事务/报文/公网映射校验；DNS 最多 1200ms，gather 最多 1800ms（0/500/1500ms 请求），握手未完成时仅额外刷新一轮映射。双方有已知 IPv6 时，native checks/成功响应给 IPv6 1200ms 窗口，随后放行 IPv4；IPv4-only offer 不等窗口。无 GUA 但有真实 IPv4 映射仍可建立会话。两路无候选、checks/UDP 不可达、DTLS/consent 错误按分类诊断。
@@ -26,7 +28,7 @@
 
 ## 原始命令、退出码与日志
 
-全部在 `/private/tmp/tailremote-ipv4-fallback-20261229/`。`*-exit.json` 保存实际 argv、原始退出码、墙钟及 monotonic 耗时。Swift 测试配置独立指向 `test-config/settings.json`；编译目录独立，不写真实设置/key。浏览器 SDP/ICE 测试凭据仅通过匿名 pipes 在进程内交接，收据只存分类/计数/自有像素。
+原始物料由维护者按该阶段保管，不在公共文档列本机绝对路径。`*-exit.json` 保存实际 argv、原始退出码、墙钟及 monotonic 耗时。Swift 测试配置独立指向 `test-config/settings.json`；编译目录独立，不写真实设置/key。浏览器 SDP/ICE 测试凭据仅通过匿名 pipes 在进程内交接，收据只存分类/计数/自有像素。
 
 | 跑次 | 开始时间 | 原退出码 | 文件 |
 |---|---|---|---|
@@ -49,12 +51,12 @@
 
 ## 发布边界
 
-Worker/web 生产部署仍为 `f7e7689d`，本轮没有部署、轮换秘密、push/PR/merge/tag/release、购买、修改路由器/防火墙/TUN/全局代理/TCC。现有线上网页能使用新 App 的 IPv4 SDP；新的详细网页失败诊断只在源码和本地候选，尚未发布到 Worker。候选同签名准备在 `candidate/TailRemote.app`；生产 App 切换前后白名单状态/签名/二进制收据以同目录实际记录为准。
+该阶段的Worker/web部署为 `f7e7689d`，本轮没有部署、轮换秘密、push/PR/merge/tag/release、购买、修改路由器/防火墙/TUN/全局代理/TCC。现有线上网页能使用新 App 的 IPv4 SDP；新的详细网页失败诊断只在源码和本地候选，尚未发布到 Worker。候选同签名准备在 `candidate/TailRemote.app`；生产 App 切换前后白名单状态/签名/二进制收据以同目录实际记录为准。
 
 ## 最终运行切换与 UDP 补证（02:44–02:46）
 
 - 产品源码提交：`0e145c11a4b6e1b43663b88e12454510c4d603a4`。后续仅测试/文档提交不改变产品源码、构建或已运行二进制。
-- 02:44 已正常退出原 App、保留同签名回滚包、原位替换并重开同一 bundle。实际新 PID `31266`，单一实例，运行文件与候选 SHA-256 一致，`codesign --verify --strict --deep` exit 0，满足原 designated requirement。
+- 02:44 已正常退出原 App、保留同签名回滚包、原位替换并重开同一 bundle。实际新进程为单一实例，运行文件与候选 SHA-256 一致，`codesign --verify --strict --deep` exit 0，满足原 designated requirement。
 - 新鲜本地白名单：cloud enabled/connected（ready 后）且无错误；LAN enabled/listening 都 false；录屏、辅助功能 true；观测时 media_count=0。没有以本次切换新建生产 viewer 或媒体。`install/result.json`、`install/final-events.json` 为实际回执。
 - 一次替换前保护检查因用户新媒体出现退出 1，未退出或替换 App；只读观察其结束后才继续。第一次实际切换的临时校验脚本误用了旧的 per-launch local.key，35 秒后误判并自动回滚，exit 1；原记录保留。源码 `Server.swift:168/236` 与 `App.swift:254` 表明本地 API 临时鉴权每次启动生成、退出移除。修正临时脚本为逐次内存读取后，最终切换/验证 exit 0。未改产品代码、host/viewer 生产 Secret 或持久设置。
 - 回滚副本：`install/rollback/TailRemote.app`，以及 `macos/.build/.TailRemote-before-ipv4-0e145c1.app`。没有删除历史 App 备份。
@@ -71,4 +73,4 @@ Worker/web 生产部署仍为 `f7e7689d`，本轮没有部署、轮换秘密、p
 
 新增macOS-only CTest直接执行生产ioctl桥接源码，注入真实Darwin SDK flag返回值：13个向量/2组边界。修复前optimistic-only及temporary-optimistic真实失败（CTest原exit8）；修复后0失败/exit0。另只运行四槽过滤1 XCTest，exit0；增量日志确认编译了修改C文件。新test接入CMake的APPLE分支，没有跑其它C目标或Swift全套。
 
-原始命令、退出码、red/green日志：`/private/tmp/tailremote-ipv6-optimistic-fix-20261229/REPORT.md`。本轮不重签/安装/重启，已交付runtime仍按0e145c1单列；不要把新源码补丁当已在运行包生效。新建的详细诊断仅是临时目录DIAGNOSIS.md中的方案，没有新增生产接口或修改超时、DTLS校验/来源约束。现有主机观测不足以确认Windows公网结果或定位媒体故障原因，等待用户客户端事实。
+原始命令、退出码、red/green日志：`REPORT.md`。本轮不重签/安装/重启，已交付runtime仍按0e145c1单列；不要把新源码补丁当已在运行包生效。新建的详细诊断仅是临时目录DIAGNOSIS.md中的方案，没有新增生产接口或修改超时、DTLS校验/来源约束。现有主机观测不足以确认Windows公网结果或定位媒体故障原因，等待用户客户端事实。
