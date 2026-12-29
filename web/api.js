@@ -67,6 +67,25 @@ export function getClientId(storage) {
   return id;
 }
 
+// Capture at creation, before any asynchronous offer/retirement. Never retain
+// a page query (legacy access token) or consult a later mode/host selection.
+export function sessionCleanupTarget(cloud, pageURL = window.location.href) {
+  return Object.freeze({ origin: new URL(pageURL).origin, cloud: Boolean(cloud) });
+}
+
+export async function deleteRemoteSession(id, target, { keepalive = false } = {}) {
+  const nativePath = '/api/sessions/' + encodeURIComponent(id);
+  const path = target.cloud ? relayPath(nativePath) : nativePath;
+  const response = await fetch(new URL(path, target.origin).href, {
+    method: 'DELETE', keepalive, cache: 'no-store', credentials: 'same-origin',
+  });
+  if (!response.ok) {
+    const error = new Error('Remote session cleanup failed.');
+    error.status = response.status;
+    throw error;
+  }
+}
+
 export async function api(path, method = 'GET', body, { signal } = {}) {
   if (method === 'GET' && path === '/api/status' && body === undefined && window.__trInitialStatus) {
     const initial = window.__trInitialStatus;

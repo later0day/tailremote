@@ -1,5 +1,5 @@
 import { codecName, createHevcFallbackTracker, createJitterBufferController, hasMain10HEVC, shouldPreferHdr, setViewerOffer, sortVideoCodecs, supportsEfficientHEVC } from './codec.js';
-import { api, getClientId } from './api.js';
+import { api, deleteRemoteSession, getClientId, sessionCleanupTarget } from './api.js';
 import { cloudMode, directConnectivityDiagnostic, relayIceServers } from './cloud.js';
 import { resolveOfferMaxSize } from './display-mode.js';
 import { t } from './i18n.js';
@@ -67,6 +67,7 @@ export function initSession({
   const stage = $('stage');
   const panel = $('panel');
   let current = null;
+  let lastCleanupError = null;
   let lastIceState = 'none';
   let lastConnState = 'none';
   let lastRtcStats = null;
@@ -192,8 +193,14 @@ export function initSession({
     }
     session.pc.close();
     if (deleteRemote && id) {
-      const path = '/api/sessions/' + encodeURIComponent(id);
-      fetch(path, { method: 'DELETE', keepalive: pageExit }).catch(() => {});
+      return deleteRemoteSession(id, session.cleanupTarget, { keepalive: pageExit }).then(() => true, (error) => {
+        lastCleanupError = { status: error.status || 0 };
+        if (!pageExit) {
+          console.warn('Remote session cleanup failed', lastCleanupError.status);
+          getTransfer?.()?.showToast?.(t('conn.lost'), 5000);
+        }
+        return false;
+      });
     }
   }
   function stopSession({ deleteRemote = true } = {}) {
@@ -207,11 +214,12 @@ export function initSession({
     pauseResumeAttempts = 0;
     ++version;
     clearTimeout(connectOverlayTimer);
-    retire(current, { deleteRemote });
+    const cleanup = retire(current, { deleteRemote });
     current = null;
     resetRemoteCursor();
     video.srcObject = null;
     $('sound').disabled = true;
+    return cleanup;
   }
   const retireOnPageHide = () => {
     ++version;
@@ -332,6 +340,7 @@ export function initSession({
         audio: prefs.audio,
         preferHdr,
         id: null,
+        cleanupTarget: sessionCleanupTarget(cloud),
         offerMaxSize: null,
       };
       current = session;
@@ -817,6 +826,7 @@ export function initSession({
     get current() { return current; },
     getConnStates: () => ({ ice: lastIceState, conn: lastConnState }),
     getRtcStats: () => lastRtcStats,
+    getCleanupError: () => lastCleanupError,
     snapshotRtcStats,
     recordRtcStats,
     readInboundVideoDiag: readSessionVideoDiag,
