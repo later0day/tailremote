@@ -28,6 +28,14 @@
 <a href="docs/i18n/README.pt.md">Português</a>
 </sub>
 
+<br /><br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
+  <img src="docs/assets/hero-dark.svg" width="900" alt="TailRemote original app overview: native host home window and browser viewer illustration" />
+</picture>
+
 </div>
 
 ## What TailRemote Does

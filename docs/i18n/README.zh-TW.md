@@ -28,6 +28,14 @@
 <a href="README.pt.md">Português</a>
 </sub>
 
+<br /><br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/hero-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="../assets/hero-light.svg" />
+  <img src="../assets/hero-dark.svg" width="900" alt="TailRemote 原應用程式首頁展示：原生主機端主視窗與瀏覽器控制端示意圖" />
+</picture>
+
 </div>
 
 ## TailRemote 能做什麼
