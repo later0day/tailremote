@@ -4,7 +4,9 @@ CDP is synthetic here to place failures at exact lifecycle boundaries. The
 CloudflareWorkerdTests integration separately retains all real-browser checks.
 """
 from contextlib import ExitStack, contextmanager, redirect_stdout
+import base64
 import errno
+import hashlib
 import importlib.util
 import io
 import json
@@ -12,9 +14,11 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -55,6 +59,101 @@ if mode != 'startup-timeout':
 while True:
     time.sleep(.02)
 '''
+
+
+def blocked_send_lock_child(root):
+    """Use the real CDP transport, with its actual non-reentrant send lock held.
+
+    The parent owns the external deadline; the old fixture cannot reach its
+    finally while trying to send Browser.close. No watchdog is added to it.
+    """
+    trace_path = root / 'send-lock.jsonl'
+    trace_lock = threading.Lock()
+    started = time.monotonic()
+
+    def trace(event, **fields):
+        with trace_lock, trace_path.open('a') as stream:
+            stream.write(json.dumps({'event': event, 'elapsed': time.monotonic() - started,
+                                     'monotonic_ns': time.monotonic_ns(), **fields}) + '\n')
+
+    server = socket.socket()
+    server.bind(('127.0.0.1', 0))
+    server.listen(1)
+    server.settimeout(2)
+
+    def endpoint():
+        with server.accept()[0] as connection:
+            connection.settimeout(6)
+            request = b''
+            while b'\r\n\r\n' not in request:
+                chunk = connection.recv(4096)
+                if not chunk:
+                    raise EOFError('controlled CDP handshake closed early')
+                request += chunk
+            key = next(line.split(b':', 1)[1].strip() for line in request.split(b'\r\n')
+                       if line.lower().startswith(b'sec-websocket-key:'))
+            accept = base64.b64encode(hashlib.sha1(key + b'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest())
+            connection.sendall(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n'
+                               b'Connection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + b'\r\n\r\n')
+            try:
+                while connection.recv(4096):
+                    pass
+                trace('endpoint_eof')
+            except socket.timeout:
+                trace('endpoint_deadline')
+
+    endpoint_thread = threading.Thread(target=endpoint)
+    endpoint_thread.start()
+    client_type = smoke.CDPClient
+    real_popen = subprocess.Popen
+    real_mkdtemp = tempfile.mkdtemp
+    chrome = lock = client = None
+    profile = None
+
+    def spawn(*args, **kwargs):
+        nonlocal chrome, profile
+        chrome = real_popen(*args, **kwargs)
+        profile = Path(next(a.split('=', 1)[1] for a in args[0] if a.startswith('--user-data-dir=')))
+        trace('chrome_owned', pid=chrome.pid, pgid=os.getpgid(chrome.pid), profile=str(profile))
+        return chrome
+
+    def connect(_url, **kwargs):
+        nonlocal client
+        client = client_type(f'ws://127.0.0.1:{server.getsockname()[1]}/controlled', **kwargs)
+        call = client.call
+
+        def traced_call(method, *args, **kwargs):
+            trace('rpc_entered', method=method, send_lock_held=client._ws._send_lock.locked())
+            return call(method, *args, **kwargs)
+
+        client.call = traced_call
+        return client
+
+    try:
+        with mock.patch.dict(os.environ, {'FAKE_CHROME_MODE': 'stubborn',
+                                         'FAKE_CHROME_EVIDENCE': str(root / 'child.json')}), \
+                mock.patch.object(subprocess, 'Popen', side_effect=spawn), \
+                mock.patch.object(tempfile, 'mkdtemp', side_effect=lambda **kw: real_mkdtemp(dir=root, **kw)), \
+                mock.patch.object(smoke, 'CDPClient', side_effect=connect):
+            with smoke.chrome_session(str(root / 'fake-chrome')) as cdp:
+                lock = cdp._ws._send_lock
+                assert lock.acquire(blocking=False)
+                trace('send_lock_held', socket_timeout=cdp._ws._sock.gettimeout(),
+                      reader_alive=cdp._reader.is_alive())
+            # Verify actual socket/reader/child/profile retirement before the
+            # test releases the contended lock or closes its own endpoint.
+            trace('owner_returned', send_lock_held=lock.locked(), socket_fd=cdp._ws._sock.fileno(),
+                  reader_alive=cdp._reader.is_alive(), chrome_returncode=chrome.poll(),
+                  profile_exists=profile.exists())
+            assert lock.locked() and cdp._ws._sock.fileno() == -1 and not cdp._reader.is_alive()
+            assert chrome.returncode == -signal.SIGKILL and not profile.exists()
+    finally:
+        if lock is not None and lock.locked():
+            lock.release()
+        server.close()
+        endpoint_thread.join(timeout=1)
+        assert not endpoint_thread.is_alive(), 'controlled CDP endpoint thread leaked'
+        trace('endpoint_retired', thread_alive=endpoint_thread.is_alive())
 
 
 class LifecycleTests(unittest.TestCase):
@@ -173,6 +272,69 @@ class LifecycleTests(unittest.TestCase):
         with self.fixture(), mock.patch.object(shutil, 'rmtree', side_effect=remove):
             smoke.main()
         self._assert_clean()
+
+    def test_contended_cdp_send_lock_cannot_block_owned_retirement(self):
+        # A separate process is essential: on 9485 the synchronous RPC waits
+        # forever on its real lock, so an in-process timeout cannot clean it up.
+        with (self.root / 'send-lock-child.log').open('wb') as log:
+            harness = self.real_popen([sys.executable, str(Path(__file__).resolve()),
+                                       '--blocked-send-lock-child', str(self.root)],
+                                      stdout=log, stderr=log, start_new_session=True)
+        self.processes.append(harness)
+        safety_net = False
+        events = []
+        profile = None
+        try:
+            try:
+                harness.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                self.fail('fixture retirement blocked on the real CDP send lock (8s external deadline)')
+            self.assertEqual(harness.returncode, 0, (self.root / 'send-lock-child.log').read_text())
+        finally:
+            # The exact PGID is published by our Popen owner, never discovered
+            # by process name. This safety net also makes the old-source red safe.
+            trace_path = self.root / 'send-lock.jsonl'
+            if trace_path.exists():
+                events = [json.loads(line) for line in trace_path.read_text().splitlines()]
+            owned = next((x for x in events if x['event'] == 'chrome_owned'), None)
+            if owned is not None:
+                self.assertEqual(owned['pid'], owned['pgid'])
+                profile = Path(owned['profile'])
+                self.assertTrue(profile.is_relative_to(self.root))
+                returned = next((x for x in events if x['event'] == 'owner_returned'), None)
+                if harness.poll() is None or returned is None or returned['chrome_returncode'] is None:
+                    try:
+                        os.killpg(owned['pgid'], signal.SIGKILL)
+                        safety_net = True
+                    except ProcessLookupError:
+                        pass
+            if harness.poll() is None:
+                os.killpg(harness.pid, signal.SIGKILL)
+                safety_net = True
+            harness.wait(timeout=2)
+            pids = ([owned['pid']] if owned else []) + ([self._child_pid()] if self._child_pid() else [])
+            deadline = time.monotonic() + 2
+            for pid in pids:
+                while True:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        break
+                    self.assertLess(time.monotonic(), deadline, f'owned fault PID {pid} survived safety net')
+                    time.sleep(.02)
+            if profile is not None and profile.exists():
+                self.real_rmtree(profile)
+            print(json.dumps({'r1_send_lock': events, 'external_safety_net_used': safety_net,
+                              'harness_returncode': harness.returncode, 'owned_pids_absent': pids,
+                              'profile_exists_after_safety_net': profile.exists() if profile else None}), file=sys.stderr)
+        self.assertFalse(safety_net, 'fixed owner must retire its resources before the external safety net')
+        returned = next(x for x in events if x['event'] == 'owner_returned')
+        self.assertTrue(returned['send_lock_held'])
+        self.assertEqual(returned['socket_fd'], -1)
+        self.assertFalse(returned['reader_alive'])
+        self.assertFalse(returned['profile_exists'])
+        self.assertIn('endpoint_eof', [x['event'] for x in events])
+        self.assertIn('endpoint_retired', [x['event'] for x in events])
 
     def test_leader_exit_still_retires_profile_writer(self):
         def remove(path, *args, **kwargs):
@@ -302,4 +464,7 @@ class LifecycleTests(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main(verbosity=2)
+    if len(sys.argv) == 3 and sys.argv[1] == '--blocked-send-lock-child':
+        blocked_send_lock_child(Path(sys.argv[2]))
+    else:
+        unittest.main(verbosity=2)

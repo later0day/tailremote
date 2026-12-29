@@ -57,30 +57,23 @@ def _signal_group(chrome, sig):
 
 
 def _stop_chrome(chrome, cdp):
+    # Close the transport directly: CDP.call's timeout only bounds the reply,
+    # not its synchronous send lock/sendall. Retirement must not wait on an RPC.
     try:
-        if cdp is not None and chrome.poll() is None:
-            try:
-                cdp.call('Browser.close', timeout=1)
-            except (EOFError, OSError, RuntimeError, TimeoutError):
-                # Browser.close can close the socket before returning a reply.
-                # A failed polite close still goes through bounded termination.
-                pass
+        if cdp is not None:
+            cdp.close()
+            reader = getattr(cdp, '_reader', None)
+            if reader is not None:
+                reader.join(timeout=1)
+                if reader.is_alive():
+                    raise TimeoutError('Chrome CDP reader did not exit')
     finally:
-        try:
-            if cdp is not None:
-                cdp.close()
-                reader = getattr(cdp, '_reader', None)
-                if reader is not None:
-                    reader.join(timeout=1)
-                    if reader.is_alive():
-                        raise TimeoutError('Chrome CDP reader did not exit')
-        finally:
-            if not _wait_group(chrome, 2):
-                _signal_group(chrome, signal.SIGTERM)
-                if not _wait_group(chrome, 1):
-                    _signal_group(chrome, signal.SIGKILL)
-                    if not _wait_group(chrome, 2):
-                        raise TimeoutError(f'Chrome process group {chrome.pid} did not exit')
+        if not _wait_group(chrome, 2):
+            _signal_group(chrome, signal.SIGTERM)
+            if not _wait_group(chrome, 1):
+                _signal_group(chrome, signal.SIGKILL)
+                if not _wait_group(chrome, 2):
+                    raise TimeoutError(f'Chrome process group {chrome.pid} did not exit')
 
 
 def _remove_profile(profile, timeout=1):
