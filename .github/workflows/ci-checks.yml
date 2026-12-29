@@ -264,6 +264,10 @@ jobs:
         run: |
           python3 tests/linux/test_updater_channel.py
 
+      - name: Run fork updater CLI component contracts
+        run: |
+          python3 tests/linux/test_updater_cli.py
+
       - name: Build and test Linux host
         run: |
           cmake -S linux -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release

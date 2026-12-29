@@ -59,6 +59,11 @@ class CIDeliveryContractTest(unittest.TestCase):
         self.assertTrue((ROOT / "tests/generate-latest-json.test.mjs").is_file())
         self.assertEqual(_extract_step_run(linux, "Run fork updater parser and shell contracts").strip(),
                          "python3 tests/linux/test_updater_channel.py")
+        self.assertEqual(_extract_step_run(linux, "Run fork updater CLI component contracts").strip(),
+                         "python3 tests/linux/test_updater_cli.py")
+        cli_step = _extract_step_block(linux, "Run fork updater CLI component contracts")
+        self.assertNotIn("if:", cli_step)
+        self.assertNotIn("continue-on-error", cli_step)
         self.assertIn("      - 'scripts/generate-latest-json.mjs'", yml[:yml.index("jobs:")])
         windows = (ROOT / ".github/workflows/build-windows.yml").read_text()
         self.assertEqual(windows.count("      - 'tests/windows/**'"), 2)  # push + PR
@@ -73,6 +78,7 @@ class CIDeliveryContractTest(unittest.TestCase):
         for changed, component in (("scripts/generate-latest-json.mjs", "web"),
                                    ("tests/generate-latest-json.test.mjs", "web"),
                                    ("tests/linux/test_updater_channel.py", "linux"),
+                                   ("tests/linux/test_updater_cli.py", "linux"),
                                    ("tests/linux/updater_channel_contract.c", "linux"),
                                    ("linux/src/host/tr_update.c", "linux")):
             with self.subTest(changed=changed), tempfile.TemporaryDirectory() as tmp:

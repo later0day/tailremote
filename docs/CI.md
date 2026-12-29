@@ -42,7 +42,11 @@ that job. Neither regression needs production credentials or public media.
 
 Fork updater contracts use the existing jobs too: `tests/*.test.mjs` includes
 the five generator cases, and generator-only source changes explicitly trigger
-the web job. The Arch job runs the six production updater/parser/shell cases.
+the web job. The Arch job runs the six production updater/parser/shell cases
+and the five production update-CLI component cases. The CLI fixture's pipe2
+and package-database adapters are guarded by `__APPLE__`; Linux uses its native
+APIs and package database. Linker dead-code removal is selected per platform
+(`-dead_strip` on macOS, `--gc-sections` on Linux).
 The existing Windows unit-test build registers `test_updater_channel`, linking
 the production JSON parser and keeping assertions enabled in Release; the
 Windows workflow already watches `windows/**` and `tests/windows/**` for push
