@@ -82,12 +82,29 @@ final class PrivilegedInputClient: @unchecked Sendable {
         _ = sendLine(line, connectIfNeeded: false)
     }
 
-    private func setTimeoutLocked(_ option: Int32, deadline: UInt64) -> Bool {
-        let now = DispatchTime.now().uptimeNanoseconds
-        guard deadline > now else { return false }
-        let microseconds = (deadline - now + 999) / 1_000
-        var timeout = timeval(tv_sec: Int(microseconds / 1_000_000), tv_usec: Int32(microseconds % 1_000_000))
-        return setsockopt(fd, SOL_SOCKET, option, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0
+    private static func canContinue(deadline: UInt64) -> Bool {
+        !Task.isCancelled && DispatchTime.now().uptimeNanoseconds < deadline
+    }
+
+    private func waitForSocket(_ socket: Int32, events: Int16, deadline: UInt64) -> Bool {
+        while Self.canContinue(deadline: deadline) {
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard now < deadline else { return false }
+            // A readiness notification is only a hint: all I/O remains
+            // nonblocking. Short waits also observe cancellation promptly.
+            let milliseconds = Int32((min(deadline - now, 10_000_000) + 999_999) / 1_000_000)
+            var entry = pollfd(fd: socket, events: events, revents: 0)
+            let ready = Darwin.poll(&entry, 1, milliseconds)
+            if ready > 0 {
+                guard entry.revents & Int16(POLLNVAL) == 0 else { return false }
+                if entry.revents & (events | Int16(POLLERR | POLLHUP)) != 0 {
+                    return Self.canContinue(deadline: deadline)
+                }
+            } else if ready < 0 && errno != EINTR {
+                return false
+            }
+        }
+        return false
     }
 
     private func sendBytesLocked(_ line: String, deadline: UInt64) -> Bool {
@@ -96,18 +113,32 @@ final class PrivilegedInputClient: @unchecked Sendable {
             guard let base = raw.baseAddress else { return false }
             var offset = 0
             while offset < bytes.count {
-                guard setTimeoutLocked(SO_SNDTIMEO, deadline: deadline) else { return false }
+                guard Self.canContinue(deadline: deadline) else { return false }
                 let sent = Darwin.send(fd, base.advanced(by: offset), bytes.count - offset, MSG_NOSIGNAL_COMPAT)
                 if sent > 0 {
                     offset += sent
                 } else if sent < 0 && errno == EINTR {
                     continue
+                } else if sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    guard waitForSocket(fd, events: Int16(POLLOUT), deadline: deadline) else { return false }
                 } else {
                     return false
                 }
             }
-            return true
+            return Self.canContinue(deadline: deadline)
         }
+    }
+
+    private func receiveAckLocked(deadline: UInt64) -> Bool {
+        while Self.canContinue(deadline: deadline) {
+            var ack: UInt8 = 0
+            let received = Darwin.recv(fd, &ack, 1, 0)
+            if received == 1 { return ack == 0x06 && Self.canContinue(deadline: deadline) }
+            if received < 0 && errno == EINTR { continue }
+            guard received < 0 && (errno == EAGAIN || errno == EWOULDBLOCK),
+                  waitForSocket(fd, events: Int16(POLLIN), deadline: deadline) else { return false }
+        }
+        return false
     }
 
     private func isSocketDisconnectedLocked() -> Bool {
@@ -127,53 +158,59 @@ final class PrivilegedInputClient: @unchecked Sendable {
         willSend: (() -> Void)? = nil,
         waitForAck: Bool = false
     ) -> Bool {
-        return lock.withLock {
-            if fd >= 0 && isSocketDisconnectedLocked() {
-                closeConnectionLocked()
-            }
-            if fd < 0 {
-                guard connectIfNeeded, connectLocked() else { return false }
-            }
-            // Partial writes must not restart the per-character budget; the
-            // final ACK shares it. A stalled helper cannot queue a long batch.
-            let deadline = DispatchTime.now().uptimeNanoseconds + 250_000_000
-            willSend?()
-            if sendBytesLocked(line, deadline: deadline) {
-                guard waitForAck else { return true }
-                var ack: UInt8 = 0
-                if setTimeoutLocked(SO_RCVTIMEO, deadline: deadline),
-                   Darwin.recv(fd, &ack, 1, 0) == 1 && ack == 0x06,
-                   DispatchTime.now().uptimeNanoseconds <= deadline { return true }
-                closeConnectionLocked()
-                return false // never replay a possibly executed character
-            }
-            closeConnectionLocked()
-            if waitForAck { return false }
-            guard connectIfNeeded, connectLocked() else { return false }
-            guard sendBytesLocked(line, deadline: deadline) else {
-                closeConnectionLocked()
-                return false
-            }
-            return true
+        // Connect, partial writes, retries and ACK all spend this one budget.
+        // SO_SNDTIMEO on a blocking Darwin send can be extended by progress
+        // inside a single syscall, so it cannot enforce this deadline.
+        let deadline = DispatchTime.now().uptimeNanoseconds + 250_000_000
+        while !lock.try() {
+            guard Self.canContinue(deadline: deadline) else { return false }
+            usleep(1_000)
         }
+        defer { lock.unlock() }
+        guard Self.canContinue(deadline: deadline) else {
+            closeConnectionLocked()
+            return false
+        }
+        if fd >= 0 && isSocketDisconnectedLocked() {
+            closeConnectionLocked()
+        }
+        if fd < 0 {
+            guard connectIfNeeded, connectLocked(deadline: deadline) else { return false }
+        }
+        willSend?()
+        if sendBytesLocked(line, deadline: deadline) {
+            guard waitForAck else { return true }
+            if receiveAckLocked(deadline: deadline) { return true }
+            closeConnectionLocked()
+            return false // never replay a possibly executed character
+        }
+        closeConnectionLocked()
+        if waitForAck { return false }
+        guard connectIfNeeded, connectLocked(deadline: deadline) else { return false }
+        guard sendBytesLocked(line, deadline: deadline) else {
+            closeConnectionLocked()
+            return false
+        }
+        return true
     }
 
     private var MSG_NOSIGNAL_COMPAT: Int32 { 0 }
 
-    private func connectLocked() -> Bool {
+    private func connectLocked(deadline: UInt64) -> Bool {
+        guard Self.canContinue(deadline: deadline) else { return false }
         let sock = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard sock >= 0 else { return false }
+        var connected = false
+        defer { if !connected { Darwin.close(sock) } }
         var nosigpipe: Int32 = 1
-        setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, socklen_t(MemoryLayout<Int32>.size))
-        var timeout = timeval(tv_sec: 0, tv_usec: 250_000)
-        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        let flags = fcntl(sock, F_GETFL, 0)
+        guard flags >= 0, fcntl(sock, F_SETFL, flags | O_NONBLOCK) == 0,
+              setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, socklen_t(MemoryLayout<Int32>.size)) == 0 else { return false }
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let path = socketPath
         let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
         guard path.utf8.count < maxLen else {
-            Darwin.close(sock)
             return false
         }
         _ = withUnsafeMutablePointer(to: &addr.sun_path.0) { ptr in
@@ -187,10 +224,15 @@ final class PrivilegedInputClient: @unchecked Sendable {
             }
         }
         if result != 0 {
-            Darwin.close(sock)
-            return false
+            guard errno == EINPROGRESS || errno == EINTR || errno == EALREADY,
+                  waitForSocket(sock, events: Int16(POLLOUT), deadline: deadline) else { return false }
+            var error: Int32 = 0
+            var length = socklen_t(MemoryLayout<Int32>.size)
+            guard getsockopt(sock, SOL_SOCKET, SO_ERROR, &error, &length) == 0, error == 0 else { return false }
         }
+        guard Self.canContinue(deadline: deadline) else { return false }
         fd = sock
+        connected = true
         return true
     }
 
