@@ -6,7 +6,7 @@ final class AppUpdater {
     static let shared = AppUpdater()
     static let didChangeNotification = Notification.Name("TailRemoteAppUpdaterDidChange")
 
-    nonisolated static let manifestURL = URL(string: "https://updates.tailremote.com/latest.json")!
+    nonisolated static let manifestURL = ForkUpdatePolicy.manifestURL
     private static let appBundleRequiredMessage = "Automatic updates are only available when running from TailRemote.app."
 
     enum State: Equatable {
@@ -50,7 +50,7 @@ final class AppUpdater {
     }
 
     func remoteStatusPayload() -> [String: Any] {
-        var payload: [String: Any] = ["current": currentVersion]
+        var payload: [String: Any] = ["current": currentVersion, "repository": ForkUpdatePolicy.repository, "channel": ForkUpdatePolicy.channel]
         switch state {
         case .idle, .checking: payload["state"] = "idle"
         case .available: payload["state"] = "available"
@@ -316,7 +316,9 @@ final class AppUpdater {
         let target: InstalledAppBundle
         do {
             target = try requireInstalledApp()
-            guard SemVer.isNewer(release.version, than: target.version) else {
+            guard ForkUpdatePolicy.supports(release.version), ForkUpdatePolicy.validSHA256(release.sha256),
+                  !release.urls.isEmpty, release.urls.allSatisfy({ ForkUpdatePolicy.assetURL($0, version: release.version, names: ForkUpdatePolicy.assetNames(platform: "macos", version: release.version)) }),
+                  SemVer.isNewer(release.version, than: target.version) else {
                 throw NSError(domain: "TailRemoteUpdater", code: 11, userInfo: [
                     NSLocalizedDescriptionKey: "Update version \(release.version) is not newer than installed version \(target.version)."
                 ])
@@ -361,7 +363,7 @@ final class AppUpdater {
                     self.state = .verifying
                     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                         let stagedResult = Result {
-                            try Self.verifyAndStageUpdate(zipURL: zipURL, expectedHex: release.sha256, installedApp: target)
+                            try Self.verifyAndStageUpdate(zipURL: zipURL, expectedHex: release.sha256, installedApp: target, expectedVersion: release.version)
                         }
                         try? FileManager.default.removeItem(at: zipURL)
                         DispatchQueue.main.async {
@@ -418,7 +420,7 @@ final class AppUpdater {
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = AppLanguage.t("update.availableTitle", ["version": release.version])
-        alert.informativeText = release.notes
+        alert.informativeText = release.notes + "\n\n" + ForkUpdatePolicy.sourceDescription + "\n" + (ForkUpdatePolicy.releaseURL(version: release.version)?.absoluteString ?? "")
         let updateButton = alert.addButton(withTitle: AppLanguage.t("update.now"))
         updateButton.keyEquivalent = "\r"
         let laterButton = alert.addButton(withTitle: AppLanguage.t("update.later"))
@@ -434,7 +436,7 @@ final class AppUpdater {
         let alert = NSAlert()
         alert.alertStyle = .informational
         alert.messageText = title
-        alert.informativeText = body
+        alert.informativeText = body + "\n\n" + ForkUpdatePolicy.sourceDescription
         let okButton = alert.addButton(withTitle: AppLanguage.t("update.ok"))
         okButton.keyEquivalent = "\r"
         NonModalAlert.present(alert, tag: "update-info")

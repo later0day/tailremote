@@ -20,7 +20,7 @@ extension UpdaterMenuTests {
         let realAppsDir = fixtureRoot.appendingPathComponent("RealApps", isDirectory: true)
         let realApp = try createAppBundle(
             at: realAppsDir.appendingPathComponent("TailRemote.app", isDirectory: true),
-            version: "2.0.0"
+            version: "9.0.0"
         )
         let realExec = realApp.appendingPathComponent("Contents/MacOS/TailRemote")
         let brewBin = fixtureRoot.appendingPathComponent("homebrew/bin", isDirectory: true)
@@ -43,27 +43,27 @@ extension UpdaterMenuTests {
         for candidate in [directLink, chainedLink, viaLinkedApp] {
             let resolved = InstalledAppBundle.resolve(executableURL: candidate)
             XCTAssertEqual(resolved, expectedCanonicalApp)
-            XCTAssertEqual(resolved?.version, "2.0.0")
+            XCTAssertEqual(resolved?.version, "9.0.0")
         }
 
         let symlinkUpdater = makeTestUpdater(executableURL: directLink)
-        XCTAssertEqual(symlinkUpdater.currentVersion, "2.0.0")
+        XCTAssertEqual(symlinkUpdater.currentVersion, "9.0.0")
 
-        // Equal version (2.0.0) must stay idle
-        let equalManifest = manifestJSON(version: "2.0.0")
+        // Equal version (9.0.0) must stay idle
+        let equalManifest = manifestJSON(version: "9.0.0")
         StubUpdaterURLProtocol.installHandler { _, proto in
             proto.respond(headers: ["Content-Type": "application/json"], data: equalManifest)
         }
         await symlinkUpdater.checkForUpdates(manual: false, showAlerts: false)
         XCTAssertEqual(symlinkUpdater.state, .idle)
 
-        // Newer version (2.1.0) must become available
-        let newerManifest = manifestJSON(version: "2.1.0")
+        // Newer version (9.1.0) must become available
+        let newerManifest = manifestJSON(version: "9.1.0")
         StubUpdaterURLProtocol.installHandler { _, proto in
             proto.respond(headers: ["Content-Type": "application/json"], data: newerManifest)
         }
         await symlinkUpdater.checkForUpdates(manual: false, showAlerts: false)
-        XCTAssertEqual(symlinkUpdater.availableRelease?.version, "2.1.0")
+        XCTAssertEqual(symlinkUpdater.availableRelease?.version, "9.1.0")
     }
 
     func testOrdinaryDirectoryAndMalformedBundlesAreRejected() async throws {
@@ -102,7 +102,7 @@ extension UpdaterMenuTests {
         let fakeRelease = UpdateRelease(
             version: "99.0.0",
             notes: "",
-            urls: [URL(string: "https://updates.tailremote.com/downloads/TailRemote-99.0.0.zip")!],
+            urls: [URL(string: "https://github.com/later0day/tailremote/releases/download/v99.0.0/TailRemote-99.0.0-arm64.zip")!],
             sha256: String(repeating: "a", count: 64)
         )
         standaloneUpdater.install(release: fakeRelease)
@@ -340,6 +340,10 @@ extension UpdaterMenuTests {
         let staged = try AppUpdater.verifyAndStageUpdate(zipURL: validZip, expectedHex: validHex, installedApp: installed)
         defer { try? fm.removeItem(at: staged.stageDir) }
         XCTAssertEqual(InstalledAppBundle.validate(appBundleURL: staged.extractedApp)?.version, "2.1.0")
+
+        // An older source-generation archive cannot masquerade as a future manifest release.
+        XCTAssertThrowsError(try AppUpdater.verifyAndStageUpdate(zipURL: validZip, expectedHex: validHex,
+                                                                 installedApp: installed, expectedVersion: "2.5.3"))
 
         // Wrong bundle ID archive must be rejected
         let wrongIDApp = try createAppBundle(

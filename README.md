@@ -1,3 +1,7 @@
+> **Community fork: [later0day/tailremote](https://github.com/later0day/tailremote). Fork builds are unsigned / ad-hoc signed and are not the official TailRemote distribution.** Downloads, update checks and release notes use [this fork's releases](https://github.com/later0day/tailremote/releases). Historical v2.5.2 predates the current fixes; do not use it to replace a newer source build. The updater requires an eligible fork release **2.5.3+**, which is not published by this change. See [fork update policy](docs/UPDATING-FORK.md).
+>
+> **Cloudflare Direct in this fork targets a macOS host and a browser viewer** (including Windows browsers). IPv6 is preferred with IPv4 STUN fallback; direct UDP reachability still depends on both networks. This does not add Cloudflare host support to the Windows or Linux native hosts. The website, native apps, comparisons and benchmarks below describe the upstream project and are retained as upstream references.
+
 <div align="center">
 
 <br />
@@ -42,7 +46,7 @@
 
 <br />
 
-## Real-World Benchmark
+## Upstream Real-World Benchmark
 
 <div align="center">
 <picture>
@@ -58,19 +62,20 @@
 
 ## Quick Start
 
-Ask your agent to install it:
+Ask your agent to inspect this fork's build and update instructions:
 
 ```text
-Read https://tailremote.com/SKILL.md and install TailRemote on this machine
+Read https://github.com/later0day/tailremote and docs/UPDATING-FORK.md.
+Use only this fork; review its current release and source-build instructions before installing.
 ```
 
-Or, if you prefer the traditional way:
+Review this fork's release notes and checksums before choosing a package. The current public v2.5.2 is historical; the current source fixes require a new reviewed release.
 
 | Platform | Download |
 | :--- | :--- |
-| **macOS** · 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0.51 MB) · [R2 Mirror](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
-| **Windows** · 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.53 MB) · [Portable .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2 Mirror](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
-| **Linux** · Wayland ([Support Matrix](linux/README.md)) | [Arch `.pkg.tar.zst` & Ubuntu/Debian `.deb`](https://github.com/LewisOrton/tailremote/releases/latest) (~0.33 MB) |
+| **macOS** · 13.0+ (Apple Silicon) | [Fork releases: DMG / ZIP](https://github.com/later0day/tailremote/releases) · unsigned / ad-hoc signed |
+| **Windows** · 10 / 11 (x64) | [Fork releases: setup / portable ZIP](https://github.com/later0day/tailremote/releases) · unsigned |
+| **Linux** · Wayland ([Support Matrix](linux/README.md)) | [Fork releases: Arch / Debian packages](https://github.com/later0day/tailremote/releases) |
 
 1. **Install the host** on the machine you want to control - on macOS, drag **TailRemote.app** to `/Applications` and grant **Screen Recording** & **Accessibility**; on Windows, run the single-file installer (see [windows/README.md](windows/README.md)); on Linux (Wayland), install the `.pkg.tar.zst` or `.deb` package and enable `tailremote-host.service` (see [linux/README.md](linux/README.md) for the full support matrix).
 2. **Enable HTTPS Certificates** in your [Tailscale Admin Console](https://login.tailscale.com/admin/dns) - or switch TailRemote to **LAN / VPN** mode for local networks, Headscale, NetBird, ZeroTier, or custom WireGuard.
@@ -244,7 +249,9 @@ See **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)** for Apple notarization (`maco
 
 <br />
 
-## Philosophy
+## Upstream Philosophy
+
+The upstream project describes its policy as follows (fork reports belong in [later0day/tailremote issues](https://github.com/later0day/tailremote/issues)):
 
 TailRemote is an **opinionated, open-source** (not open-contribution) project maintained clean-room, so external pull requests and suggested code patches or implementations are not needed or accepted (PRs are closed automatically). What genuinely helps is opening an [Issue](https://github.com/LewisOrton/tailremote/issues) with clear bug reports and reproduction steps, test cases, real-world diagnostics (including `tailremote status`), or feature and design directions.
 

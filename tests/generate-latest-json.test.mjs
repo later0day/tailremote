@@ -1,93 +1,52 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const scriptPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'scripts', 'generate-latest-json.mjs');
-
-function run(args) {
-  return execFileSync(process.execPath, [scriptPath, ...args], { encoding: 'utf8' });
+import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,dirname} from 'node:path';
+import {fileURLToPath} from 'node:url';
+const script=join(dirname(fileURLToPath(import.meta.url)),'..','scripts','generate-latest-json.mjs');
+const repo='later0day/tailremote';
+function fixture(v='9.9.9',omit=[]){
+ const dir=mkdtempSync(join(tmpdir(),'tr-fork-manifest-'));
+ const files=[`TailRemote-${v}-arm64.zip`,`TailRemote-${v}-arm64.dmg`,`TailRemote-${v}-arm64.tar.xz`,`TailRemote-${v}-windows-x64.zip`,`TailRemote-${v}-windows-x64-setup.exe`,`tailremote-${v}-1-x86_64.pkg.tar.zst`,`tailremote_${v}_amd64.deb`,`tailremote_${v}_arm64.deb`];
+ for(const f of files)if(!omit.includes(f))writeFileSync(join(dir,f),'fixture:'+f);
+ return dir;
 }
-
-function makeArtifacts(version, { omit = [] } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'tr-latest-json-'));
-  const artifacts = [
-    [`TailRemote-${version}-arm64.zip`, 'maczip'],
-    [`TailRemote-${version}-arm64.dmg`, 'macdmg'],
-    [`TailRemote-${version}-arm64.tar.xz`, 'macota'],
-    [`TailRemote-${version}-windows-x64-setup.exe`, 'winsetup'],
-    [`TailRemote-${version}-windows-x64.zip`, 'winzip'],
-    [`tailremote-${version}-1-x86_64.pkg.tar.zst`, 'archpkg'],
-    [`tailremote_${version}_amd64.deb`, 'debamd'],
-    [`tailremote_${version}_arm64.deb`, 'debarm'],
-  ];
-  for (const [name, content] of artifacts) {
-    if (omit.includes(name)) continue;
-    writeFileSync(join(dir, name), content);
-  }
-  return dir;
-}
-
-test('manifest includes every platform key the updaters parse', () => {
-  const version = '9.9.9';
-  const dir = makeArtifacts(version);
-  const out = join(dir, 'latest.json');
-  try {
-    run(['--version', version, '--artifacts-dir', dir, '--output', out, '--repo', 'LewisOrton/tailremote']);
-    const manifest = JSON.parse(readFileSync(out, 'utf8'));
-    // Keys must cover: macos UpdaterTypes (macos-arm64), windows Updater.cpp (windows-x64-setup /
-    // windows-x64), linux tr_update.c (linux-deb-amd64 / linux-deb-arm64 / linux-arch-x86_64).
-    for (const key of ['macos-arm64', 'windows-x64-setup', 'windows-x64', 'linux-deb-amd64', 'linux-deb-arm64', 'linux-arch-x86_64']) {
-      assert.ok(manifest.platforms[key], `manifest missing platforms["${key}"]`);
-    }
-    assert.equal(manifest.version, version);
-    assert.match(manifest.pubDate, /^\d{4}-\d{2}-\d{2}$/);
-    // SHA-256 must be the real digest of the artifact bytes.
-    const expected = createHash('sha256').update('maczip').digest('hex');
-    assert.equal(manifest.platforms['macos-arm64'].sha256, expected);
-    // URLs point at the pinned repo and R2 mirror, using the GitHub release tag.
-    assert.ok(manifest.platforms['macos-arm64'].urls.includes(
-      `https://github.com/LewisOrton/tailremote/releases/download/v${version}/TailRemote-${version}-arm64.zip`));
-    assert.ok(manifest.platforms['macos-arm64'].urls.some((u) => u.startsWith('https://dl.tailremote.com/releases/')));
-    // Linux deb entries carry the artifact-specific filenames (underscores), not the Arch name.
-    assert.ok(manifest.platforms['linux-deb-amd64'].urls[0].endsWith(`tailremote_${version}_amd64.deb`));
-    assert.ok(manifest.platforms['linux-deb-arm64'].urls[0].endsWith(`tailremote_${version}_arm64.deb`));
-    assert.ok(manifest.platforms['linux-arch-x86_64'].urls[0].endsWith(`tailremote-${version}-1-x86_64.pkg.tar.zst`));
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+function run(dir,v='9.9.9',extra=[]){execFileSync(process.execPath,[script,'--version',v,'--repo',repo,'--artifacts-dir',dir,'--output',join(dir,'latest.json'),...extra],{encoding:'utf8',stdio:'pipe'});return JSON.parse(readFileSync(join(dir,'latest.json'),'utf8'));}
+test('fork manifest binds identity, every platform, release page and real artifact hashes',()=>{
+ const dir=fixture();try{
+ const m=run(dir);assert.equal(m.repository,repo);assert.equal(m.channel,'fork');
+ assert.equal(m.releaseUrl,'https://github.com/'+repo+'/releases/tag/v9.9.9');
+ for(const key of ['macos-arm64','windows-x64-setup','windows-x64','linux-deb-amd64','linux-deb-arm64','linux-arch-x86_64']){
+  const a=m.platforms[key];assert.ok(a,key);assert.equal(a.urls.length,1);
+  const prefix='https://github.com/'+repo+'/releases/download/v9.9.9/';assert.ok(a.urls[0].startsWith(prefix));
+  const f=a.urls[0].slice(prefix.length);assert.equal(a.sha256,createHash('sha256').update(readFileSync(join(dir,f))).digest('hex'));
+ }
+ assert.ok(!JSON.stringify(m).includes('LewisOrton'));assert.ok(!JSON.stringify(m).includes('dl.tailremote.com'));
+ const mac=m.platforms['macos-arm64'];
+ assert.equal(mac.xzArm64Sha256,createHash('sha256').update(readFileSync(join(dir,'TailRemote-9.9.9-arm64.tar.xz'))).digest('hex'));
+ assert.match(mac.xzArm64Urls[0],/arm64\.tar\.xz$/);
+ }finally{rmSync(dir,{recursive:true,force:true});}
 });
-
-test('fails when a required artifact is missing', () => {
-  const version = '9.9.9';
-  const dir = makeArtifacts(version, { omit: [`TailRemote-${version}-arm64.zip`] });
-  try {
-    assert.throws(() => run(['--version', version, '--artifacts-dir', dir, '--output', join(dir, 'x.json')]),
-      /Missing release artifacts/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test('missing Linux or Mac integrity assets fails closed',()=>{
+ for(const file of ['tailremote_9.9.9_amd64.deb','TailRemote-9.9.9-arm64.zip']){
+  const dir=fixture('9.9.9',[file]);try{assert.throws(()=>run(dir),/Missing release artifacts/);}finally{rmSync(dir,{recursive:true,force:true});}
+ }
 });
-
-test('linux deb sha256 flows into the update command check clause', () => {
-  // Guard the contract the deb updaters depend on: a deb platform entry with a
-  // sha256 lets tr_update_format_command() emit the `sha256sum -c` guard.
-  const version = '9.9.9';
-  const dir = makeArtifacts(version);
-  const out = join(dir, 'latest.json');
-  try {
-    run(['--version', version, '--artifacts-dir', dir, '--output', out]);
-    const manifest = JSON.parse(readFileSync(out, 'utf8'));
-    for (const [key, content] of [['linux-deb-amd64', 'debamd'], ['linux-deb-arm64', 'debarm']]) {
-      const sha = manifest.platforms[key]?.sha256;
-      assert.ok(sha && /^[0-9a-f]{64}$/.test(sha), `${key} has no valid sha256`);
-      assert.equal(sha, createHash('sha256').update(content).digest('hex'));
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test('rejects upstream, other repositories and any external CDN fallback',()=>{
+ const dir=fixture();try{
+  for(const r of ['LewisOrton/tailremote','someone/tailremote','later0day/tailremote/../other'])assert.throws(()=>run(dir,'9.9.9',['--repo',r]),/repository/);
+  assert.throws(()=>run(dir,'9.9.9',['--r2-base','https://dl.tailremote.com/releases']),/fallback/);
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+test('historical fork packages cannot overwrite this newer development source',()=>{
+ for(const v of ['2.5.1','2.5.2','2.5.3-rc.1','2.5.3x','2.05.3']){
+  const dir=fixture(v);try{assert.throws(()=>run(dir,v),/version/);}finally{rmSync(dir,{recursive:true,force:true});}
+ }
+ const dir=fixture('2.5.3');try{assert.equal(run(dir,'2.5.3').version,'2.5.3');}finally{rmSync(dir,{recursive:true,force:true});}
+});
+test('tag must identify the exact manifest version',()=>{
+ const dir=fixture();try{assert.throws(()=>run(dir,'9.9.9',['--tag','v9.9.8']),/tag/);}finally{rmSync(dir,{recursive:true,force:true});}
 });

@@ -1,6 +1,17 @@
 import CommonCrypto
 import Foundation
 
+private final class ForkUpdateRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var hops = 0
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        let hop = lock.withLock { hops += 1; return hops }
+        completionHandler(request.url.map { ForkUpdatePolicy.redirectAllowed($0, hop: hop) } == true ? request : nil)
+    }
+}
+
 extension AppUpdater {
 
     // MARK: - Networking & Verification
@@ -9,11 +20,18 @@ extension AppUpdater {
         completion: @escaping @MainActor (Result<UpdateManifest, Error>) -> Void
     ) {
         let config = makeSessionConfiguration()
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
         let endpoint = manifestEndpoint
+        guard ForkUpdatePolicy.manifestURLAllowed(endpoint) else {
+            completion(.failure(URLError(.unsupportedURL)))
+            return
+        }
         DispatchQueue.global(qos: .utility).async {
             config.timeoutIntervalForRequest = 10
             config.timeoutIntervalForResource = 15
-            let session = URLSession(configuration: config)
+            let session = URLSession(configuration: config, delegate: ForkUpdateRedirectDelegate(), delegateQueue: nil)
             var request = URLRequest(url: endpoint)
             request.cachePolicy = .reloadIgnoringLocalCacheData
             let task = session.dataTask(with: request) { data, response, error in
@@ -96,10 +114,13 @@ extension AppUpdater {
         }
 
         let config = makeSessionConfiguration()
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 300
         let state = ProgressState()
-        let session = URLSession(configuration: config)
+        let session = URLSession(configuration: config, delegate: ForkUpdateRedirectDelegate(), delegateQueue: nil)
         let task = session.downloadTask(with: url) { location, response, error in
             state.lock.withLock {
                 state.observation?.invalidate()
@@ -152,14 +173,14 @@ extension AppUpdater {
 
     @inline(never)
     nonisolated static func verifyAndStageUpdate(
-        zipURL: URL, expectedHex: String, installedApp: InstalledAppBundle
+        zipURL: URL, expectedHex: String, installedApp: InstalledAppBundle, expectedVersion: String? = nil
     ) throws -> (stageDir: URL, extractedApp: URL) {
         try verifySHA256(fileURL: zipURL, expectedHex: expectedHex)
         let stageDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("TailRemote-Update-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
         do {
-            let extractedApp = try extractAndVerifyApp(zipURL: zipURL, into: stageDir, installedApp: installedApp)
+            let extractedApp = try extractAndVerifyApp(zipURL: zipURL, into: stageDir, installedApp: installedApp, expectedVersion: expectedVersion)
             return (stageDir, extractedApp)
         } catch {
             try? FileManager.default.removeItem(at: stageDir)
@@ -193,7 +214,7 @@ extension AppUpdater {
     }
 
     private nonisolated static func extractAndVerifyApp(
-        zipURL: URL, into stageDir: URL, installedApp: InstalledAppBundle
+        zipURL: URL, into stageDir: URL, installedApp: InstalledAppBundle, expectedVersion: String?
     ) throws -> URL {
         let unzip = Process()
         if zipURL.lastPathComponent.hasSuffix(".tar.xz") {
@@ -221,6 +242,13 @@ extension AppUpdater {
             throw NSError(domain: "TailRemoteUpdater", code: 6, userInfo: [
                 NSLocalizedDescriptionKey: "Update archive did not contain a valid TailRemote.app bundle."
             ])
+        }
+        if let expectedVersion {
+            guard ForkUpdatePolicy.supports(expectedVersion), stagedBundle.version == expectedVersion else {
+                throw NSError(domain: "TailRemoteUpdater", code: 6, userInfo: [
+                    NSLocalizedDescriptionKey: "Update archive version does not match the approved fork manifest."
+                ])
+            }
         }
         guard SemVer.isNewer(stagedBundle.version, than: installedApp.version) else {
             throw NSError(domain: "TailRemoteUpdater", code: 6, userInfo: [

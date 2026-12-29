@@ -1,3 +1,7 @@
+> **这是社区分支 [later0day/tailremote](https://github.com/later0day/tailremote)，不是官方发行渠道。Fork 构建未签名或使用 ad-hoc 签名。** 下载、检查更新和发行说明统一使用[本仓库 Releases](https://github.com/later0day/tailremote/releases)。历史 v2.5.2 早于当前修复，不要用它覆盖较新的源码构建。更新器要求具备完整校验信息的 **2.5.3+** fork 发行版；本次修改尚未发布该版本。详见[更新渠道说明](../UPDATING-FORK.md)。
+>
+> **本分支 Cloudflare Direct 的被控端范围是 macOS，控制端为浏览器（含 Windows 浏览器）。** 优先 IPv6，并提供 IPv4 STUN 候选回退；实际直连仍取决于双方网络的 UDP 可达性。不代表 Windows / Linux 原生被控端已接入 Cloudflare。下文官网、原生客户端、对比与评测保留为上游项目资料。
+
 <div align="center">
 
 <br />
@@ -44,19 +48,20 @@
 
 ## 快速开始
 
-让你的 Agent 自动安装：
+让 Agent 先核对本分支的构建与更新说明：
 
 ```text
-请阅读 https://tailremote.com/SKILL.zh.md 并在这台电脑上安装 TailRemote
+请阅读 https://github.com/later0day/tailremote 和 docs/UPDATING-FORK.md。
+仅使用本分支，先核对当前发行说明及源码构建要求，再决定安装。
 ```
 
-或者，如果你更习惯传统方式：
+请先阅读本分支发行说明和校验文件。当前公开 v2.5.2 属于历史版本；当前源码修复需等待新的审核后发行。
 
 | 平台 | 系统要求 | 直接下载 |
 | :--- | :--- | :--- |
-| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0.51 MB) · [R2 镜像](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
-| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.53 MB) · [便携版 .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2 镜像](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
-| **Linux** | Wayland · Arch (x86_64) · Ubuntu / Debian (amd64 / arm64) | [Arch `.pkg.tar.zst` & Ubuntu/Debian `.deb`](https://github.com/LewisOrton/tailremote/releases/latest) (~0.33 MB) · [支持矩阵](../../linux/README.md) |
+| **macOS** | macOS 13.0+ (Apple Silicon) | [本仓库 DMG / ZIP](https://github.com/later0day/tailremote/releases) · 未签名 / ad-hoc |
+| **Windows** | Windows 10 / 11 (x64) | [本仓库安装程序 / 便携 ZIP](https://github.com/later0day/tailremote/releases) · 未签名 |
+| **Linux** | Wayland · Arch (x86_64) · Ubuntu / Debian (amd64 / arm64) | [本仓库 Arch / deb 包](https://github.com/later0day/tailremote/releases) · [支持矩阵](../../linux/README.md) |
 
 1. **安装被控端**：macOS 将 **TailRemote.app** 拖入 `/Applications` 并授予**屏幕录制**与**辅助功能**权限；Windows 运行单文件安装程序（详见 [windows/README.md](../../windows/README.md)）；Linux (Wayland) 安装 `.pkg.tar.zst` 或 `.deb` 包并启用 `tailremote-host.service`（完整支持矩阵见 [linux/README.md](../../linux/README.md)）。
 2. **开启 HTTPS 证书**：在 [Tailscale 控制台](https://login.tailscale.com/admin/dns) 开启 HTTPS 证书；或切换为**局域网 / VPN** 模式，兼容本地局域网、Headscale、NetBird、ZeroTier 或自建 WireGuard。
@@ -160,7 +165,9 @@ Apple 公证（`macos/release.sh`）、基准测试与端到端测试指南见 *
 
 <br />
 
-## 理念
+## 上游理念
+
+以下为上游维护政策；本分支问题请提交到 [later0day/tailremote](https://github.com/later0day/tailremote/issues)。
 
 TailRemote 是一个**独立维护的开源项目**（开放源码，不接受外部贡献），代码库由作者严格把控与维护，因此不需要也不接受外部 Pull Request 以及代码补丁或实现建议（外部 PR 会自动关闭）。真正有帮助的参与方式是提交 [Issue](https://github.com/LewisOrton/tailremote/issues)，提供清晰的 Bug 报告与复现步骤、测试用例、真实环境诊断信息（如 `tailremote status`）或功能与设计方向建议。
 

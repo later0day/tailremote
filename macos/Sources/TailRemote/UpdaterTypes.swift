@@ -1,6 +1,92 @@
 import Foundation
 import MachO
 
+/// This source tree is newer than the fork's historical 2.5.2 binaries, even
+/// when a local build still carries the upstream development version 2.0.0.
+enum ForkUpdatePolicy {
+    static let repository = "later0day/tailremote"
+    static let channel = "fork"
+    static let minimumVersion = "2.5.3"
+    static let sourceDescription = "Source: later0day/tailremote · fork channel (requires 2.5.3+)"
+    static let releaseBase = "https://github.com/later0day/tailremote/releases"
+    static let manifestURL = URL(string: releaseBase + "/latest/download/latest.json")!
+
+    static func supports(_ version: String) -> Bool {
+        guard version.range(of: #"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"#, options: .regularExpression) != nil,
+              let parts = SemVer.parseStrict(version), parts.allSatisfy({ $0 <= Int(Int32.max) }) else { return false }
+        return version == minimumVersion || SemVer.isNewer(version, than: minimumVersion)
+    }
+
+    static func releaseURL(version: String) -> URL? {
+        guard supports(version) else { return nil }
+        return URL(string: releaseBase + "/tag/v" + version)
+    }
+
+    static func validSHA256(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy {
+            (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+        }
+    }
+
+    static func assetURL(_ url: URL, version: String, names: [String]) -> Bool {
+        supports(version) && names.contains { name in
+            url.absoluteString == releaseBase + "/download/v" + version + "/" + name
+        }
+    }
+
+    static func assetNames(platform: String, version: String) -> [String] {
+        switch platform {
+        case "macos", "macos-arm64", "macos-x86_64":
+            let arches = platform == "macos" ? ["arm64", "x86_64"] : [String(platform.dropFirst(6))]
+            return arches.flatMap { ["TailRemote-\(version)-\($0).zip", "TailRemote-\(version)-\($0).tar.xz", "TailRemote-\(version)-\($0)-bcj.tar.xz"] }
+        case "windows-x64": return ["TailRemote-\(version)-windows-x64.zip"]
+        case "windows-x64-setup": return ["TailRemote-\(version)-windows-x64-setup.exe"]
+        case "linux-arch-x86_64": return ["tailremote-\(version)-1-x86_64.pkg.tar.zst"]
+        case "linux-deb-amd64": return ["tailremote_\(version)_amd64.deb"]
+        case "linux-deb-arm64": return ["tailremote_\(version)_arm64.deb"]
+        default: return []
+        }
+    }
+
+    static func validates(_ asset: UpdateManifest.PlatformAsset, platform: String, version: String) -> Bool {
+        let names = assetNames(platform: platform, version: version)
+        guard asset.version == nil || asset.version == version,
+              validSHA256(asset.sha256), !asset.resolvedURLs.isEmpty,
+              asset.resolvedURLs.count == asset.rawURLs.count, asset.rawURLs.count <= 4,
+              asset.resolvedURLs.allSatisfy({ assetURL($0, version: version, names: names) }) else { return false }
+        for (raw, urls, hash) in [(asset.rawXzURLs, asset.resolvedXzURLs, asset.xzSha256), (asset.rawXzArm64URLs, asset.resolvedXzArm64URLs, asset.xzArm64Sha256)] {
+            if raw.isEmpty && hash == nil { continue }
+            guard !urls.isEmpty, urls.count == raw.count, raw.count <= 4, let hash, validSHA256(hash),
+                  urls.allSatisfy({ assetURL($0, version: version, names: names.filter { $0.hasSuffix(".tar.xz") }) }) else { return false }
+        }
+        return true
+    }
+
+    static func manifestURLAllowed(_ url: URL) -> Bool {
+        if url == manifestURL { return true }
+        let prefix = releaseBase + "/download/v"
+        guard url.absoluteString.hasPrefix(prefix), url.absoluteString.hasSuffix("/latest.json") else { return false }
+        let version = String(url.absoluteString.dropFirst(prefix.count).dropLast("/latest.json".count))
+        // Reading a historical manifest is safe; its release eligibility is
+        // checked separately. No cross-repository or arbitrary URL override.
+        return version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil
+    }
+
+    static func redirectAllowed(_ url: URL, hop: Int) -> Bool {
+        guard hop <= 4, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme == "https", parts.user == nil, parts.password == nil,
+              parts.port == nil || parts.port == 443, parts.fragment == nil else { return false }
+        if parts.host == "github.com" {
+            guard parts.query == nil, !parts.percentEncodedPath.contains("%"),
+                  !parts.path.contains("..") else { return false }
+            return parts.path.hasPrefix("/later0day/tailremote/releases/download/")
+                || url == manifestURL
+        }
+        return ["release-assets.githubusercontent.com", "objects.githubusercontent.com"].contains(parts.host ?? "")
+            && parts.path.hasPrefix("/github-production-release-asset/")
+    }
+}
+
 struct UpdateManifest: Sendable {
     struct PlatformAsset: Sendable {
         let version: String?
@@ -31,20 +117,12 @@ struct UpdateManifest: Sendable {
             self.xzArm64Sha256 = rawXzArm64Sha?.isEmpty == false ? rawXzArm64Sha : nil
         }
 
-        var resolvedURLs: [URL] {
-            let raw = (urls?.isEmpty == false ? urls! : (url.map { [$0] } ?? []))
-            return raw.compactMap { URL(string: $0) }
-        }
-
-        var resolvedXzURLs: [URL] {
-            let raw = (xzUrls?.isEmpty == false ? xzUrls! : (xzUrl.flatMap { $0.isEmpty ? nil : [$0] } ?? []))
-            return raw.compactMap { URL(string: $0) }
-        }
-
-        var resolvedXzArm64URLs: [URL] {
-            let raw = (xzArm64Urls?.isEmpty == false ? xzArm64Urls! : (xzArm64Url.flatMap { $0.isEmpty ? nil : [$0] } ?? []))
-            return raw.compactMap { URL(string: $0) }
-        }
+        var rawURLs: [String] { urls?.isEmpty == false ? urls! : (url.map { [$0] } ?? []) }
+        var rawXzURLs: [String] { xzUrls?.isEmpty == false ? xzUrls! : (xzUrl.flatMap { $0.isEmpty ? nil : [$0] } ?? []) }
+        var rawXzArm64URLs: [String] { xzArm64Urls?.isEmpty == false ? xzArm64Urls! : (xzArm64Url.flatMap { $0.isEmpty ? nil : [$0] } ?? []) }
+        var resolvedURLs: [URL] { rawURLs.compactMap { URL(string: $0) } }
+        var resolvedXzURLs: [URL] { rawXzURLs.compactMap { URL(string: $0) } }
+        var resolvedXzArm64URLs: [URL] { rawXzArm64URLs.compactMap { URL(string: $0) } }
 
         func preferredDownload(supportsArm64Xz: Bool) -> (urls: [URL], sha256: String)? {
             if supportsArm64Xz, !resolvedXzArm64URLs.isEmpty, let sha = xzArm64Sha256 {
@@ -67,24 +145,35 @@ struct UpdateManifest: Sendable {
         let dict = try JSONObject.decode(data)
         let rawVersion = (dict["version"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let topVersion = rawVersion?.isEmpty == false ? rawVersion : nil
-        guard let rawPlatforms = dict["platforms"] as? [String: Any] else {
+        guard dict["repository"] as? String == ForkUpdatePolicy.repository,
+              dict["channel"] as? String == ForkUpdatePolicy.channel,
+              let version = topVersion, ForkUpdatePolicy.supports(version),
+              let rawPlatforms = dict["platforms"] as? [String: Any], !rawPlatforms.isEmpty else {
             throw NSError(domain: "TailRemoteUpdater", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Invalid update manifest."
+                NSLocalizedDescriptionKey: "No eligible fork update manifest. Expected later0day/tailremote, fork channel, version 2.5.3 or newer; historical 2.5.2 packages are blocked."
             ])
+        }
+        if let releaseURL = dict["releaseUrl"] {
+            guard let value = releaseURL as? String,
+                  value == ForkUpdatePolicy.releaseURL(version: version)?.absoluteString else {
+                throw URLError(.badServerResponse)
+            }
         }
         var parsedPlatforms: [String: PlatformAsset] = [:]
         for (k, v) in rawPlatforms {
-            if let obj = v as? [String: Any], let asset = PlatformAsset(dictionary: obj) { parsedPlatforms[k] = asset }
-        }
-        guard topVersion != nil || parsedPlatforms.values.contains(where: { $0.version != nil }) else {
-            throw NSError(domain: "TailRemoteUpdater", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Invalid update manifest."
-            ])
+            guard let obj = v as? [String: Any], let asset = PlatformAsset(dictionary: obj),
+                  ForkUpdatePolicy.validates(asset, platform: k, version: version) else {
+                throw NSError(domain: "TailRemoteUpdater", code: 1, userInfo: [NSLocalizedDescriptionKey: "Fork update platform has a missing SHA-256 or an unapproved repository URL."])
+            }
+            parsedPlatforms[k] = asset
         }
         self.version = topVersion
         self.notes = dict["notes"] as? String
         self.notesI18n = dict["notesI18n"] as? [String: String]
         self.platforms = parsedPlatforms
+        guard assetForCurrentMac() != nil else {
+            throw NSError(domain: "TailRemoteUpdater", code: 1, userInfo: [NSLocalizedDescriptionKey: "The fork manifest has no package for this Mac."])
+        }
     }
 
     func localizedNotes(for langCode: String) -> String {

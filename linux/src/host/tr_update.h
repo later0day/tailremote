@@ -9,7 +9,12 @@
 extern "C" {
 #endif
 
-#define TR_UPDATE_DEFAULT_URL "https://updates.tailremote.com/latest.json"
+#define TR_UPDATE_REPOSITORY "later0day/tailremote"
+#define TR_UPDATE_CHANNEL "fork"
+#define TR_UPDATE_MINIMUM_VERSION "2.5.3"
+#define TR_UPDATE_COMMAND_CAPACITY 4096
+#define TR_UPDATE_RELEASE_BASE "https://github.com/later0day/tailremote/releases"
+#define TR_UPDATE_DEFAULT_URL TR_UPDATE_RELEASE_BASE "/latest/download/latest.json"
 
 typedef struct {
     bool available;
@@ -26,6 +31,8 @@ bool tr_update_semver_is_newer(const char *remote, const char *local);
 
 /* Return true if url is a safe http(s) URL without whitespace or shell metacharacters. */
 bool tr_update_is_safe_url(const char *url);
+bool tr_update_manifest_url_allowed(const char *url);
+bool tr_update_redirect_url_allowed(const char *url, unsigned hop);
 
 /* Return the manifest platform key for the current Linux distribution and architecture, or NULL if unsupported. */
 const char *tr_update_platform_key(void);
@@ -35,8 +42,8 @@ const char *tr_update_platform_key_at(const char *root_dir);
 
 /*
  * Parse a latest.json manifest and compare against current_version.
- * Returns true if JSON is a valid manifest with a valid semver version (setting out->available
- * accordingly), or false on malformed JSON or missing/invalid version.
+ * Returns true only for an eligible fork manifest, supported platform, canonical package URL
+ * and a valid SHA-256 (setting out->available accordingly). Invalid/missing integrity data fails closed.
  */
 bool tr_update_parse_manifest(const char *json, size_t json_len,
                               const char *current_version,

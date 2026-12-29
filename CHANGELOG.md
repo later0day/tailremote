@@ -9,7 +9,10 @@ Each release section is the single source of truth for GitHub Release notes (ext
 - Merged upstream changes through `aeb64bb`, including HDR10 negotiation, LAN audio pacing, iPhone clipboard handling, Windows encoder recovery, and Linux Wayland fixes.
 - Replaced the macOS runner matrix with a single build per attempt and bounded automatic retries for confirmed hosted runner capacity failures. Retry attempt 2 uses the other runner pool; compiler and test failures are not retried automatically.
 - Made HTTP network waits cancellation-aware so disconnected downloads and server shutdown release file handles without waiting for the idle timeout. Restored a short resource-release assertion and added shutdown coverage.
-- Generate release manifest URLs for the current fork repository.
+- Pin macOS, Windows and Linux update checks, package URLs and release notes to `later0day/tailremote` / `fork`, with bounded GitHub-only release redirects, mandatory SHA-256 and existing platform signature checks.
+- Reject historical fork packages through v2.5.2 even when a local source build still reports 2.0.0. Eligible future manifests require stable 2.5.3+ and explicit repository/channel identity; this change does not publish that release.
+- Refuse Linux install commands when the platform entry, canonical fork package URL or SHA-256 is missing or invalid; remove guessed package URLs and official-channel fallback.
+- Label fork / unsigned downloads and macOS Cloudflare scope in the English and Simplified Chinese entry pages.
 
 ## v2.5.2 (2026-12-27)
 
@@ -24,7 +27,7 @@ Community fork maintenance release (AGPL-3.0). Fork builds are unsigned; see the
 Community fork maintenance release (AGPL-3.0): security upgrade and release-supply-chain hardening. Fork builds are unsigned; see the release notes before installing.
 
 ### Security
-- **Mbed TLS 3.6.4 → 3.6.8 LTS**: Upgraded the pinned TailRTC DTLS library four LTS patch releases, picking up RNG, sigalg, and TLS 1.2 fixes; 3.6.x support ends 2027-03-28. Tarball SHA-256 verified against the official GitHub release asset digest.
+- **Mbed TLS 3.6.4 → 3.6.8**: Updated the shell bootstrap used by macOS and Linux test builds, with tarball SHA-256 verification. This historical change did not upgrade the Windows PowerShell bootstrap, which remained pinned to 3.6.4; review that platform separately. No Windows upgrade or exploitability claim is implied.
 
 ### Fixes
 - **Drag-and-drop upload stall timeout**: Drop-queue uploads now arm the same 10-second stall timer as pasted uploads, so a stalled network transfer surfaces an error instead of hanging the UI forever.
