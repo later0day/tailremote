@@ -145,7 +145,7 @@ screenRecording, accessibility, sessionLocked?, lastSessionError?(截断200字�
 - 升级鉴权用 Bearer 头常量时间/摘要比较（Worker 端比较 SHA-256 摘要）；Mac 端不校验 viewer 凭据（信任已鉴权 WSS 通道 + viewerId 归属）。
 - Mac 端请求适配层独立执行白名单与归属校验（不依赖 Worker 单侧）；绝不把 Worker 请求当 local/loopback，不用改 clientIP 字符串绕过身份逻辑——cloud 身份显式建模（§7）。
 - 仅标准 TLS 与既有系统库；帧上限 256 KiB；在途上限 8；短超时。
-- 文本注入在每个字符开始检查 stop/lease，已经发出的 keydown 必须完成配对 keyup。SecureEventInput 转发逐字符等待 helper 实际 dispatch 的 ACK 后再检查授权；本地 IPC 读写等待最多 250ms，缺 ACK 不重放、不退回可能重复的普通输入。旧 helper 不支持 ACK 时该文本转发失败关闭，需要使用配套 helper；此边界不是绝对的系统事件完成时延承诺。held 释放不受新事件拒绝条件阻挡。
+- 文本注入在每个字符开始检查 stop/lease，已经发出的 keydown 必须完成配对 keyup。SecureEventInput 转发逐字符等待 helper 实际 dispatch 的 ACK 后再检查授权；IPC 连接建立后，每字符发送（包括分段写）与 ACK 共享 250ms 单调时钟预算，缺 ACK 不重放、不退回可能重复的普通输入。旧 helper 不支持 ACK 时该文本转发失败关闭，需要使用配套 helper；此边界不是绝对的系统事件完成时延承诺。held 释放不受新事件拒绝条件阻挡。
 - 不得在文档/代码/日志输出任何 Cloudflare API token、GitHub 密钥、密码。
 - Linux 显式 Direct 启动日志不显示 token 或含 token 的分享 URL；单独显式取 token 的用户命令不因此改变。
 

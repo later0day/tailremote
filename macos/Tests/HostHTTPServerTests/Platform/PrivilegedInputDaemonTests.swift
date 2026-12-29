@@ -345,22 +345,25 @@ final class PrivilegedInputDaemonTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(server, 0)
         defer { Darwin.close(server); unlink(path) }
         let dispatched = expectation(description: "real helper stream dispatched text and returned ACK")
+        let ended = expectation(description: "disposable client closed and helper drained")
         let lock = NSLock()
         var frames: [Data] = []
         DispatchQueue.global().async {
             let fd = Darwin.accept(server, nil, nil)
-            guard fd >= 0 else { XCTFail("accept failed"); dispatched.fulfill(); return }
+            guard fd >= 0 else { XCTFail("accept failed"); dispatched.fulfill(); ended.fulfill(); return }
             PrivilegedInputDaemon.processClientStream(fd: fd, peerUID: 501, isAuthorized: { _ in true },
                 onRelease: { _ in }, onDispatch: { _, _, data in
                     lock.withLock { frames.append(data) }
                     dispatched.fulfill()
-                }, onReleaseAll: {})
+                }, onReleaseAll: { ended.fulfill() })
         }
-        let client = PrivilegedInputClient(socketPath: path)
+        var client: PrivilegedInputClient? = PrivilegedInputClient(socketPath: path)
         let data = Self.makeText("中")
-        XCTAssertTrue(client.forward(sessionID: "own-test", display: 1, data: data, waitForAck: true))
+        XCTAssertTrue(client!.forward(sessionID: "own-test", display: 1, data: data, waitForAck: true))
         XCTAssertEqual(lock.withLock { frames }, [data], "not just sent: helper completed dispatch")
         wait(for: [dispatched], timeout: 1)
+        client = nil
+        wait(for: [ended], timeout: 1)
     }
 
     func testMissingHelperAckTimesOutWithoutReplayingText() throws {
@@ -400,6 +403,33 @@ final class PrivilegedInputDaemonTests: XCTestCase {
             }, onReleaseAll: { released = true })
         XCTAssertEqual(dispatches, 1)
         XCTAssertTrue(released, "EPIPE must leave through the helper cleanup path")
+    }
+
+    func testPartialHelperWritesAndAckShareOneBudget() throws {
+        let path = "/tmp/tr-ack-\(UUID().uuidString.prefix(8)).sock"
+        let server = bindUnixServer(at: path)
+        XCTAssertGreaterThanOrEqual(server, 0)
+        defer { Darwin.close(server); unlink(path) }
+        let ended = expectation(description: "slow helper observes connection close")
+        DispatchQueue.global().async {
+            let fd = Darwin.accept(server, nil, nil)
+            guard fd >= 0 else { XCTFail("accept failed"); ended.fulfill(); return }
+            defer { Darwin.close(fd); ended.fulfill() }
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            // Backpressure is deliberate stimulus, not a wait for a guessed
+            // state transition. Never ACK; the caller has one total budget.
+            let until = DispatchTime.now().uptimeNanoseconds + 2_000_000_000
+            while DispatchTime.now().uptimeNanoseconds < until {
+                if Darwin.read(fd, &buffer, buffer.count) <= 0 { return }
+                usleep(30_000)
+            }
+        }
+        let client = PrivilegedInputClient(socketPath: path)
+        let start = DispatchTime.now().uptimeNanoseconds
+        XCTAssertFalse(client.forward(sessionID: "own-test", display: 1,
+            data: Self.makeText("a" + String(repeating: "\u{0301}", count: 30_000)), waitForAck: true))
+        XCTAssertLessThan(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9, 0.75)
+        wait(for: [ended], timeout: 3)
     }
 
     func testPrivilegedInputClientReconnectsAfterDaemonRespawn() throws {

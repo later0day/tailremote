@@ -36,6 +36,8 @@ final class PrivilegedInputClient: @unchecked Sendable {
         self.socketPath = socketPath
     }
 
+    deinit { if fd >= 0 { Darwin.close(fd) } }
+
     private static func encodeNDJSONEnvelope(_ envelope: [String: Any]) -> String? {
         guard JSONSerialization.isValidJSONObject(envelope),
               let encoded = try? JSONSerialization.data(withJSONObject: envelope, options: []),
@@ -80,12 +82,21 @@ final class PrivilegedInputClient: @unchecked Sendable {
         _ = sendLine(line, connectIfNeeded: false)
     }
 
-    private func sendBytesLocked(_ line: String) -> Bool {
+    private func setTimeoutLocked(_ option: Int32, deadline: UInt64) -> Bool {
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard deadline > now else { return false }
+        let microseconds = (deadline - now + 999) / 1_000
+        var timeout = timeval(tv_sec: Int(microseconds / 1_000_000), tv_usec: Int32(microseconds % 1_000_000))
+        return setsockopt(fd, SOL_SOCKET, option, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0
+    }
+
+    private func sendBytesLocked(_ line: String, deadline: UInt64) -> Bool {
         guard fd >= 0, let bytes = line.data(using: .utf8) else { return false }
         return bytes.withUnsafeBytes { raw -> Bool in
             guard let base = raw.baseAddress else { return false }
             var offset = 0
             while offset < bytes.count {
+                guard setTimeoutLocked(SO_SNDTIMEO, deadline: deadline) else { return false }
                 let sent = Darwin.send(fd, base.advanced(by: offset), bytes.count - offset, MSG_NOSIGNAL_COMPAT)
                 if sent > 0 {
                     offset += sent
@@ -123,18 +134,23 @@ final class PrivilegedInputClient: @unchecked Sendable {
             if fd < 0 {
                 guard connectIfNeeded, connectLocked() else { return false }
             }
+            // Partial writes must not restart the per-character budget; the
+            // final ACK shares it. A stalled helper cannot queue a long batch.
+            let deadline = DispatchTime.now().uptimeNanoseconds + 250_000_000
             willSend?()
-            if sendBytesLocked(line) {
+            if sendBytesLocked(line, deadline: deadline) {
                 guard waitForAck else { return true }
                 var ack: UInt8 = 0
-                if Darwin.recv(fd, &ack, 1, 0) == 1 && ack == 0x06 { return true }
+                if setTimeoutLocked(SO_RCVTIMEO, deadline: deadline),
+                   Darwin.recv(fd, &ack, 1, 0) == 1 && ack == 0x06,
+                   DispatchTime.now().uptimeNanoseconds <= deadline { return true }
                 closeConnectionLocked()
                 return false // never replay a possibly executed character
             }
             closeConnectionLocked()
             if waitForAck { return false }
             guard connectIfNeeded, connectLocked() else { return false }
-            guard sendBytesLocked(line) else {
+            guard sendBytesLocked(line, deadline: deadline) else {
                 closeConnectionLocked()
                 return false
             }
