@@ -58,6 +58,17 @@ final class TCPClient {
         guard shutdown(fd, SHUT_WR) == 0 else { throw SocketFailure("shutdown") }
     }
 
+    /// Distinguishes a peer EOF/reset from a connect success or read timeout.
+    func peerClosed(within milliseconds: Int32 = 1000) throws -> Bool {
+        var event = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        let result = Darwin.poll(&event, 1, milliseconds)
+        guard result >= 0 else { throw SocketFailure("poll peer close") }
+        guard result > 0 else { return false }
+        var byte: UInt8 = 0
+        let count = recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+        return count == 0 || (count < 0 && (errno == ECONNRESET || errno == ENOTCONN))
+    }
+
     func write(_ string: String) throws { try write(Data(string.utf8)) }
 
     func write(_ data: Data) throws {

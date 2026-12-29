@@ -194,6 +194,8 @@ actor TailHTTPServer {
     private let reuse: Bool
     private let timeout: TimeInterval
     private let pacer: HTTPTransferPacer
+    private let headerTimeout: TimeInterval
+    private let admissionScope: HTTPConnectionAdmission.Scope
     private var listener: NWListener?
     private var startup: Result<Void, Error>?
     private var waiters: [CheckedContinuation<Void, Error>] = []
@@ -203,16 +205,23 @@ actor TailHTTPServer {
     private var connections: [UUID: NWConnection] = [:]
     private var transfers: [UUID: Task<Void, Never>] = [:]
     private(set) var listeningPort: UInt16?
+    var activeConnectionCount: Int { connections.count }
 
-    init(host: String, port: UInt16, reuse: Bool = false, timeout: TimeInterval = 300, pacer: HTTPTransferPacer = .shared) {
+    init(host: String, port: UInt16, reuse: Bool = false, timeout: TimeInterval = 300, pacer: HTTPTransferPacer = .shared,
+         admission: HTTPConnectionAdmission = .shared, headerTimeout: TimeInterval = 15) {
+        precondition(headerTimeout > 0 && headerTimeout.isFinite)
         self.host = host; self.port = port; self.reuse = reuse; self.timeout = timeout; self.pacer = pacer
+        self.headerTimeout = headerTimeout
+        self.admissionScope = HTTPConnectionAdmission.Scope(admission)
     }
     func waitUntilListening() async throws {
         if let startup { return try startup.get() }
         try await withCheckedThrowingContinuation { waiters.append($0) }
     }
     func run(onListening: @escaping @Sendable () async throws -> Void = {}, handler: @escaping Handler) async throws {
+        guard !stopping else { throw CancellationError() }
         do {
+            try Task.checkCancellation()
             let parameters = NWParameters.tcp
             parameters.defaultProtocolStack.applicationProtocols.insert(NWProtocolFramer.Options(definition: HTTPStream.definition), at: 0)
             parameters.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!)
@@ -222,13 +231,23 @@ actor TailHTTPServer {
             listener.stateUpdateHandler = { state in
                 Task { await self.changed(state, onListening: onListening) }
             }
+            let scope = admissionScope
+            let headerTimeout = self.headerTimeout
             listener.newConnectionHandler = { connection in
-                Task { await self.accept(connection, handler: handler) }
+                // Gate before allocating an actor task, queue or I/O timer.
+                guard let lease = scope.acquire() else { connection.cancel(); return }
+                let deadline = DispatchTime.now() + headerTimeout
+                Task { await self.accept(connection, lease: lease, headerDeadline: deadline, handler: handler) }
             }
-            try await withCheckedThrowingContinuation { continuation in
-                running = continuation
-                listener.start(queue: .global(qos: .userInitiated))
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    running = continuation
+                    listener.start(queue: .global(qos: .userInitiated))
+                }
+            } onCancel: {
+                Task { await self.stop() }
             }
+            try Task.checkCancellation()
         } catch {
             finishStartup(.failure(error))
             throw error
@@ -272,19 +291,41 @@ actor TailHTTPServer {
         default: break
         }
     }
-    private func accept(_ connection: NWConnection, handler: @escaping Handler) {
-        guard !stopping else { connection.cancel(); return }
+    private func accept(_ connection: NWConnection, lease: HTTPConnectionAdmission.Lease,
+                        headerDeadline: DispatchTime, handler: @escaping Handler) async {
+        let cancelled = HTTPPendingIO<Void>()
+        if stopping {
+            // This reservation may predate stop's actor handoff. Keep its slot
+            // until Network.framework confirms cancellation; stop drains it too.
+            connection.stateUpdateHandler = { state in
+                if case .cancelled = state { cancelled.finish(.success(())) }
+            }
+            connection.start(queue: .global(qos: .userInitiated))
+            connection.cancel()
+            _ = try? await cancelled.value()
+            connection.stateUpdateHandler = nil
+            lease.release()
+            return
+        }
         let id = UUID()
         connections[id] = connection
         let queue = DispatchQueue(label: "TailRemote.TailHTTPConnection", qos: .userInitiated)
         let transfer = Task {
-            await TailHTTPConnection(connection, queue: queue, timeout: timeout, pacer: pacer).serve(handler)
+            await TailHTTPConnection(connection, queue: queue, timeout: timeout, pacer: pacer,
+                                     headerTimeout: headerTimeout, firstHeaderDeadline: headerDeadline).serve(handler)
+            _ = try? await cancelled.value()
             self.finished(id)
+            lease.release()
         }
         transfers[id] = transfer
         connection.stateUpdateHandler = { state in
             switch state {
-            case .failed, .cancelled: transfer.cancel()
+            case .failed:
+                transfer.cancel()
+                connection.cancel()
+            case .cancelled:
+                cancelled.finish(.success(()))
+                transfer.cancel()
             default: break
             }
         }
@@ -297,6 +338,7 @@ actor TailHTTPServer {
     }
     func stop() async {
         stopping = true
+        admissionScope.close()
         if let listener {
             await withCheckedContinuation { continuation in
                 stopWaiters.append(continuation)
@@ -307,6 +349,7 @@ actor TailHTTPServer {
         let active = Array(transfers.values)
         for transfer in active { transfer.cancel() }
         for transfer in active { await transfer.value }
+        await admissionScope.waitUntilEmpty()
         connections.removeAll()
         finishStartup(.failure(CancellationError()))
         running?.resume(); running = nil
@@ -321,6 +364,12 @@ private final class HTTPPendingIO<Value: Sendable>: @unchecked Sendable {
         var result: Result<Value, Error>?
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func value() async throws -> Value {
+        try await withCheckedThrowingContinuation { continuation in
+            _ = install(continuation)
+        }
+    }
 
     func install(_ continuation: CheckedContinuation<Value, Error>) -> Bool {
         let result = state.withLock { s -> Result<Value, Error>? in
@@ -353,6 +402,8 @@ final class TailHTTPConnection: @unchecked Sendable {
     private let connection: NWConnection
     private let timeout: TimeInterval
     private let pacer: HTTPTransferPacer
+    private let headerTimeout: TimeInterval
+    private let firstHeaderDeadline: DispatchTime
     private let timer: DispatchSourceTimer
     private var buffer = Data()
     private var eof = false
@@ -364,10 +415,13 @@ final class TailHTTPConnection: @unchecked Sendable {
     private var expectContinue = false
     struct FramingError: Error { let status: Int }
 
-    init(_ connection: NWConnection, queue: DispatchQueue, timeout: TimeInterval, pacer: HTTPTransferPacer = .shared) {
+    init(_ connection: NWConnection, queue: DispatchQueue, timeout: TimeInterval, pacer: HTTPTransferPacer = .shared,
+         headerTimeout: TimeInterval, firstHeaderDeadline: DispatchTime) {
         self.connection = connection
         self.timeout = timeout
         self.pacer = pacer
+        self.headerTimeout = headerTimeout
+        self.firstHeaderDeadline = firstHeaderDeadline
         timer = DispatchSource.makeTimerSource(queue: queue)
         timer.setEventHandler { connection.cancel() }
         timer.activate()
@@ -389,9 +443,12 @@ final class TailHTTPConnection: @unchecked Sendable {
             self.connection.cancel()
         }
     }
-    private func receive() async throws {
+    private func receive(deadline: DispatchTime? = nil) async throws {
         guard !eof else { throw FramingError(status: 400) }
-        if timeout > 0 { timer.schedule(deadline: .now() + timeout) }
+        if let deadline, DispatchTime.now() >= deadline { throw FramingError(status: 408) }
+        var ioDeadline: DispatchTime = timeout > 0 ? .now() + timeout : .distantFuture
+        if let deadline, deadline < ioDeadline { ioDeadline = deadline }
+        timer.schedule(deadline: ioDeadline)
         defer { timer.schedule(deadline: .distantFuture) }
         let (data, complete): (Data?, Bool) = try await performIO { finish in
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, complete, error in
@@ -402,6 +459,7 @@ final class TailHTTPConnection: @unchecked Sendable {
         if let data, !data.isEmpty {
             if buffer.isEmpty { buffer = data } else { buffer.append(data) }
         }
+        if let deadline, DispatchTime.now() >= deadline { throw FramingError(status: 408) }
         eof = complete
         if buffer.isEmpty && eof { throw FramingError(status: 400) }
     }
@@ -423,8 +481,9 @@ final class TailHTTPConnection: @unchecked Sendable {
             buffer = Data(buffer)
         }
     }
-    private func block(until delimiter: Data, limit: Int, status: Int = 400) async throws -> Data {
+    private func block(until delimiter: Data, limit: Int, status: Int = 400, deadline: DispatchTime? = nil) async throws -> Data {
         while true {
+            if let deadline, DispatchTime.now() >= deadline { throw FramingError(status: 408) }
             if let range = buffer.range(of: delimiter) {
                 guard buffer.distance(from: buffer.startIndex, to: range.upperBound) <= limit else { throw FramingError(status: status) }
                 let result = Data(buffer[..<range.lowerBound])
@@ -432,7 +491,7 @@ final class TailHTTPConnection: @unchecked Sendable {
                 return result
             }
             guard buffer.count < limit else { throw FramingError(status: status) }
-            try await receive()
+            try await receive(deadline: deadline)
         }
     }
     private static func trimOWS(_ bytes: UnsafeBufferPointer<UInt8>, _ start: Int, _ end: Int) -> (Int, Int) {
@@ -686,10 +745,11 @@ final class TailHTTPConnection: @unchecked Sendable {
     }
     func serve(_ handler: TailHTTPServer.Handler) async {
         defer { timer.cancel(); connection.cancel() }
+        var headerDeadline = firstHeaderDeadline
         while true {
             let request: HTTPRequest
             do {
-                let rawHeader = try await block(until: Self.headerEnd, limit: 32768, status: 431)
+                let rawHeader = try await block(until: Self.headerEnd, limit: 32768, status: 431, deadline: headerDeadline)
                 request = try parseRequest(rawHeader)
             } catch {
                 if !buffer.isEmpty || !eof {
@@ -716,6 +776,9 @@ final class TailHTTPConnection: @unchecked Sendable {
                 }
                 return
             }
+            // A fresh request gets a fresh absolute header budget. Body reads,
+            // handlers and response streams use only their existing I/O timeout.
+            headerDeadline = .now() + headerTimeout
         }
     }
 }
