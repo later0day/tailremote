@@ -1,5 +1,15 @@
 # Cloudflare Direct 本地验收记录
 
+## Current source baseline
+
+2026-12-29最终整合源码 `e7640ec71fc38e4ef7f18e0aaf81cab4eb69c88d`：隔离、固定Git快照下的303个唯一XCTest（含10撤销及27 updater）、Worker35、JS默认77（含generator5/retry14）、发布/CI契约24、portable updater组件16、DataChannel6、网页退役native/cloud各6断言、原LAN smoke、minifier和actionlint最终均exit0。Release source build及候选同签名/strict验证exit0。首次依赖布局、SDK和检查器失败及修正记录保留；没有把旧跑次计数相加，也没有为文档提交重跑测试。
+
+这些是**本地源码/fixture证据**，不是原生Windows SDK/MSVC/WinHTTP、Linux完整/Wayland或外部Windows真实画面/声音/键鼠通过。Linux完整组合终端fallback曾exit1，同二进制一次诊断269pass的原因未定位，旧FAIL继续保留。host真实受控WSS失联/恢复及HTTP socket abort到request.signal传播等仍未覆盖。配套helper dispatch后ACK在隔离路径验证，生产Remote Unlock尚未启用；不能宣称新root helper已经实测。
+
+源码提交、线上Worker/web部署和App安装是三个独立版本面；当前部署必须另核实际收据，不能用本表推断线上已更新。操作见[部署与使用](CLOUDFLARE-DEPLOYMENT.md)，地址族实现证据见[IPv4验证记录](CLOUDFLARE-IPV4-VALIDATION.md)。以下保留2026-12-28各历史阶段原记录，其中“未部署”仅指当时阶段，不代表现在。
+
+## Historical runs
+
 日期：2026-12-28（Asia/Shanghai）。分支：`feature/cloudflare-ipv6-direct`；接手基点：`63d2eceedb45e405f3d0440859b0df01fe9bd23a`。既有 IPv6 提交保留。本轮为唯一执行者，本地实现、审查与提交；没有推送、合并 main 或公网部署。
 
 原始日志和每条命令的退出码/耗时/完整 argv：`/private/tmp/tailremote-cf-20261228/`。汇总为 `summary.json`。每条命令直接保存原始退出码，无日志管道尾部状态替代。

@@ -1,6 +1,6 @@
 # Cloudflare 直连模式（Cloudflare Direct）— 功能 v1 / WSS v2
 
-状态：**本地实现与验证，尚未部署**。本文档是 Worker、Mac 出站客户端与网页共用的接口合同。
+本文档是 Worker、Mac 出站客户端与网页共用的**源码接口合同**；线上运行版本须用实际部署收据确认，不能从本地测试或本文推断。首次部署、升级、OAuth、凭据交付和浏览器使用见 [部署与使用指南](CLOUDFLARE-DEPLOYMENT.md)。
 目标：在外面只用浏览器远控本机 Mac；无需安装登录 Tailscale；**不用 TURN、不做媒体中继/SFU**。保留现有 Tailscale/LAN 模式，新模式默认关闭。
 
 ## 1. 架构总览
@@ -16,8 +16,8 @@
   │═══ WebRTC 音视频 + 键鼠（IPv6 GUA host 优先、IPv4 srflx 降级 + 浏览器 ICE，纯直连，无 TURN）═════▶│
 ```
 
-- Worker 只做鉴权、信令与 5 个白名单 API 的应用层转发；Mac 不在公网开任何入站 TCP 监听，唯一新增网络面是**出站 WSS**（标准 TLS 443 出站）。
-- 媒体路径与现状一致：WebRTC over UDP。**禁止**媒体 WebSocket 中继、SFU、TURN。ICE 连不通 → 明确失败，不降级。
+- Worker 只做鉴权、信令与 5 个白名单 API 的应用层转发；Mac 不为云控制面在公网开启入站 TCP 监听，控制面使用**出站 WSS**（标准 TLS 443 出站）。媒体另使用 UDP socket，包含 STUN 映射收集及 ICE 检查；不能把“只有出站 WSS”理解为没有 UDP 网络流量。
+- 媒体路径与现状一致：WebRTC over UDP。IPv6 检查可回退到 IPv4 P2P；两路 ICE/DTLS 均失败则明确失败，**不回退媒体 WebSocket 中继、SFU 或 TURN**。
 
 ## 2. 凭据模型（v1：管理员显式配置）
 
@@ -119,7 +119,7 @@ screenRecording, accessibility, sessionLocked?, lastSessionError?(截断200字�
 - **SDP**：从真实 XOR 映射产生 `typ srflx` 与实际映射端口；`raddr/rport` 是该路由的本机基址与同一媒体 socket 端口。两个 STUN 服务返回不同映射时最多发布两条，重复映射合并。无 GUA 但有真实公网 IPv4 映射仍可协商；两者都没有则 offer 503，区分 DNS 失败与无公网映射，不猜 IP/端口。
 - **IPv6 优先的执行语义**：GUA host priority（type 126）高于 IPv4 srflx（type 100）。除此之外，仅双方已提供可解析 IPv6 候选且媒体 socket 双栈时，native ICE 给 IPv6 checks 最多 1200ms 的 head start：暂缓 IPv4 出站 checks 和入站成功响应/nomination，到期自动放行 IPv4；仅 IPv4 offer 不等此窗口。窗口从 native offer 完成并开始 ICE checks 计时，不因 IPv6 无响应而无限延长。浏览器仍负责 controlling nomination；隐匿于 mDNS、未以字面量提供的 IPv6 不作为已知 IPv6 检查路径。已建立连接沿用原有经过验证的迁移/DTLS 指纹校验，不为了降级跳过认证。
 - **边界与清理**：媒体仍为 UDP WebRTC P2P，无 TURN/SFU/媒体 WSS。STUN gather 不等于候选检查成功；IPv4 srflx 不能保证对称/端点相关 NAT 或 UDP 封锁可穿透。ICE 检查及 DTLS 仍受 15 秒握手 watchdog 约束。DNS、gather、I/O socket 在取消/撤销/关闭时取消或 join；迟到映射不生成候选，迟到协商仍受 viewer lease、registry、revision/host epoch 栅栏约束。租约/revoke/ACK 的 v2 协议不变。
-- **浏览器**：保留 STUN-only（默认同上，可配置，拒绝 `turn/turns`）、有界 ICE 收集与原 API/鉴权，不需要更换入口或重新登录来选择地址族。诊断按实际 remoteDescription 计候选，独立于 getStats 中缺失的 remote-candidate 记录；只输出数量/阶段，区分 SDP 未设置、候选检查/UDP 不可达与 DTLS 失败，不输出地址、SDP 或凭据。旧线上网页可使用新 host answer；新增诊断文案需要后续单独授权发布静态资源。
+- **浏览器**：保留 STUN-only（默认同上，可配置，拒绝 `turn/turns`）、有界 ICE 收集与原 API/鉴权，不需要更换入口或重新登录来选择地址族。诊断按实际 remoteDescription 计候选，独立于 getStats 中缺失的 remote-candidate 记录；只输出数量/阶段，区分 SDP 未设置、候选检查/UDP 不可达与 DTLS 失败，不输出地址、SDP 或凭据。Worker 与 web assets 应从同一审核源码发布；本机新增文案不因 App 更新就自动上线。
 - 会话归属实现：Mac 端以显式的 `HostRequest.cloudViewer` 携带身份，offer 时以 `ownerClientIP = "cf:<viewerId>"` 标记（不可与任何真实网络地址碰撞），后续 session 操作经现有 `sessionAccess` 归属校验；非本 viewerId 的请求一律 403。Worker 来的请求**不**标记 local/direct-token，身份只来自已认证 viewerId。Cloud offer 不启用基于浏览器 clientId 的跨客户端抢占；LAN 的旧抢占逻辑也不会关闭 Cloud 会话。
 
 ## 8. Mac 端生命周期与 CLI（v1 范围）
@@ -129,7 +129,7 @@ screenRecording, accessibility, sessionLocked?, lastSessionError?(截断200字�
 - 默认关闭、离线默认不启动；enabled 但 secret 缺失/worker URL 非法时不启动并记录错误，不隐式开启 LAN 监听、不要求 Tailscale 登录。Cloudflare 已启用且没有显式 LAN 设置时，启动抑制旧的“未安装 Tailscale 就自动开 LAN”默认；已有显式 LAN 设置保持原值。v1 不做完整设置 GUI；如需提示用现有翻译机制（AppLanguage），不做无关重构。
 - Mac 主窗口的 **Cloudflare** 页签显示实时出站连接状态，以及公开网页地址的打开/复制操作；不展示或读取 host/viewer 密钥，不提供隐式启用 LAN/Tailscale 的操作。顶部“就绪”会计入已收到 `ready` 的 Cloudflare 连接；连接中和重连中分别显示，信令在线不等于媒体直连已可达。该页签用浏览器接入说明替代 Tailscale 设备列表错误；原有 Tailscale/LAN 页签保留。尚无保存的页签选择且 Cloudflare 已启用时，默认打开 Cloudflare 页签。
 
-## 9. 失败语义（明确失败，不降级）
+## 9. 失败语义（允许 IPv4 直连回退，无中继回退）
 
 | 失败 | 表现 |
 |---|---|
@@ -179,7 +179,7 @@ Chrome/Chromium 必须可用，非标准安装位置可通过 `CHROME` 指定。
 
 单独查看隔离的登录页可在仓库根目录运行 `node workers/test/serve.mjs`，它仅监听 loopback 并使用公开的测试凭据，**不能作为生产配置**。该进程不连接 Cloudflare 账号。
 
-生产准备（部署记录与当前状态见验收文档）：管理员使用安全的密码管理工具分别产生、保存两个不同的高熵秘密，再通过 Wrangler 的安全输入通道设置 Worker `HOST_SECRET`/`VIEWER_SECRET`。不要把秘密放进参数、URL、终端输出或 shell 历史。检查 Worker 域名/TLS、DO 迁移、assets 与可选 `STUN_URLS`（逗号分隔，拒绝 TURN），仅在安全复核与本地回归通过后部署；Mac 运行：
+生产操作使用 [部署与使用指南](CLOUDFLARE-DEPLOYMENT.md)：管理员通过密码库/安全随机源保存两个不同的高熵秘密，经 Wrangler 私有文件或 stdin 设置 `HOST_SECRET`/`VIEWER_SECRET`。`STUN_URLS` 是浏览器侧可选列表（逗号分隔、拒绝 TURN），不会改变 native 固定的两个 gather 目的地。Mac 运行：
 
 ```sh
 tailremote cloudflare on --worker https://<your-worker>.workers.dev
@@ -194,6 +194,6 @@ tailremote cloudflare off
 
 ## 12. v1 明确不做
 
-动态注册/多租户/通用 VPN 化；短码 viewerPass 与浏览器配对；IPv4 srflx 伪造；TURN/媒体中继/SFU；完整设置 GUI；部署与合并（另行决定）。
+动态注册/多租户/通用 VPN 化；短码 viewerPass 与浏览器配对；IPv4 srflx 伪造；TURN/媒体中继/SFU；完整设置 GUI。源码提交、Worker 部署和二进制发行是不同操作，分别按各自批准和验收边界执行。
 
 IPv4 降级的新增实现、真实 UDP/解码与生命周期验证及未覆盖边界见 [CLOUDFLARE-IPV4-VALIDATION.md](CLOUDFLARE-IPV4-VALIDATION.md)。

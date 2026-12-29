@@ -10,7 +10,9 @@
 
 # TailRemote
 
-**最快的远程桌面。0.5 MB 原生被控端（macOS · Windows · Linux），支持 Tailscale 与局域网直连。**
+**社区分支：macOS 被控端可选 Cloudflare Direct 浏览器接入，同时保留 Tailscale 与局域网模式。**
+
+[本分支 CI](https://github.com/later0day/tailremote/actions/workflows/ci-checks.yml) · [源码构建](../../README.md#build-this-fork) · [Cloudflare 部署与使用](../CLOUDFLARE-DEPLOYMENT.md) · [本仓库更新渠道](../UPDATING-FORK.md)
 
 **[原生客户端：iPad、Android、桌面端与 Steam Deck（经由 Steam）· 报名 TestFlight →](https://tailremote.com/zh/apps)**
 
@@ -47,6 +49,20 @@
 <br />
 
 ## 快速开始
+
+### Cloudflare Direct：Mac → 浏览器
+
+“连接通道”和“软件更新渠道”是两件事：Cloudflare/Tailscale/LAN 决定如何连接，软件始终从 `later0day/tailremote` 的 `fork` 渠道检查更新。
+
+1. 先按[源码构建步骤](../../README.md#build-this-fork)使用 `feature/cloudflare-ipv6-direct` 分支；历史 v2.5.2 不包含当前修复，尚未发布合格的2.5.3+包。
+2. 按[部署指南](../CLOUDFLARE-DEPLOYMENT.md)通过锁定Wrangler/Bun与Cloudflare OAuth部署自己的Worker、SQLite DO和web assets，安全配置独立 `HOST_SECRET`、`VIEWER_SECRET`。Mac执行 `tailremote cloudflare on --worker https://your-worker.your-subdomain.workers.dev`，在隐藏提示输入host密钥，然后正常打开本次构建的App。
+3. 为同一App授予录屏/系统录音及辅助功能权限；**Cloudflare**页签显示实时状态和公开网页入口。浏览器打开该HTTPS地址，在密码框输入viewer密钥后连接；host重连导致登录失效时重新登录。无需Tailscale或常驻cloudflared，不隐式开启LAN；原有显式LAN设置须自行确认。
+
+画面、声音和输入走UDP WebRTC P2P，无TURN/SFU/媒体WSS中继。IPv6有界优先，IPv4使用同一媒体socket收集真实STUN映射，最终由浏览器nomination；不保证所有NAT/UDP网络可直连。IPv6网站0分或7890 HTTPS代理不能直接说明媒体路径。远程解锁是另行启用的SMAppService可选项，当前生产验收未启用；同机fixture不代表异网或原生Windows/Linux已验，见[验证边界](../CLOUDFLARE-DIRECT-VALIDATION.md#current-source-baseline)。
+
+更新器固定本仓库、`fork`渠道、合法版本/包名/SHA和既有签名检查，不回退官方包或镜像。开发App仍可能显示2.0.0；最低合格更新版本为2.5.3，旧v2.5.2 manifest应被拒绝。[更新说明](../UPDATING-FORK.md)。
+
+### 原有 Tailscale / 局域网方式
 
 让 Agent 先核对本分支的构建与更新说明：
 
