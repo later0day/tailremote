@@ -450,6 +450,11 @@ ApplyResult downloadAndApplyUpdate(const UpdateInfo& info,
         res.error = "Invalid update metadata";
         return res;
     }
+    // UpdateInfo may be stale: read the running executable again at apply time.
+    if (!isNewerVersion(info.version, currentVersion())) {
+        res.error = "Update is not newer than the installed version";
+        return res;
+    }
 
     const auto updateDir = createUpdateStagingDir();
     if (updateDir.empty()) {
