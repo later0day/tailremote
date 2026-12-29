@@ -2,6 +2,27 @@
 
 ## Current source baseline
 
+<a id="fixes-20261230"></a>
+### 2026-12-30：本轮修复、独立复核与受控回归
+
+本轮四项代码修复及三类文档校正已在修复分支整合。**受测代码完整tree为 `3e419c5c6a54bce50f2c7d590bab3bb329550612`**：本地 `42a3d449c7ada1a1f7e5e875c835c4dc67f2c817`、来源 `15162f2959d2a3ef0f56a7c19dcc2b991fb1a043`、[草稿PR3](https://github.com/later0day/tailremote/pull/3)远端代码提交 `37081a8a462c2920cfd88d00510160cbb25b50be` 的完整源tree相同，父链/作者时间等metadata不同，不能称同一commit。Windows实际checkout的PR合成提交 `0c183ddede20b75d4814f956f77eb544166ba810` 含fa0与37081父提交，tree也相同。随后仅追加本节及更新说明的MD变更，**不是一次新测试跑次**。
+
+独立复核已分别接受Mac固定 `52b37981115501f96155f7d6a3ba67ce355d4b17` 的实现/受控覆盖，以及Windows固定15162的完整Job成员列表、共享确认期限与回归设计。Mac生产/fixture构建输入在上述整合tree中不变；新的Windows算法不借用旧8017静态接受或Mac结果当作原生验收。
+
+| 对象与真实跑次 | 实际结果 | 覆盖界限 |
+|---|---|---|
+| Mac固定52b定向回归 | 原exit0；**28个唯一XCTest**：6 admission/期限、3来源隔离、10既有Cloud撤销/TTL、9既有HTTP；另有Node ready/EOF契约 **4/4，exit0** | macOS arm64、Xcode26.3/SDK26.2；验证共享64槽/绝对header预算、LAN off/rotate不误关Cloud和真实fixture收尾。**本轮默认完整Mac套件未跑**，不能拼旧311/77/38，也不替代线上Xcode16.4/SDK15.5。 |
+| [Windows run 52571372946](https://github.com/later0day/tailremote/actions/runs/52571372946) / [job 162664067466](https://github.com/later0day/tailremote/actions/runs/52571372946/job/162664067466) | 原生MSVC **19.52.37032.0**、SDK **10.0.26100.0**；**24个CTest全部通过**（23旧目标+1个含20场景的正式transaction目标，不能再加20成44）；HTTP **36/36 OK**，job/全部steps success | 直接编译生产TU，受控故障注入验证F3回滚/不混合启动、F4自有child/Job确认及保留恢复材料；不是实际签名更新安装或服务部署。 |
+| 同run打包与提取 | native setup及tar.exe ZIP提取验证 **PASS，9项SHA256匹配**；两项artifact上传成功 | setup **547,328 bytes**，超500,000字节软guideline，日志有警告；**不称体积预算通过**。提取兼容性不等于生产UpdaterApply真实安装通过，也未发布Release资产。 |
+
+Windows原日志绑定的checkout后CRLF SHA256：生产文件 `310cdb14b8c907ec674c0e5d24270f197cfba369bf9f943f20410e42f3e1797b`；测试文件 `2c39efd3b77ddeec1940bb5033f172ce442bef47ccbd562699bec16818e22fda`。原日志SHA256为 `b3a87bd6694a50328c77a9b0f39e50d0cf849fca8535bfd0dac4bfea833665c9`，物料由维护者保管，不在公共文档列本机路径。
+
+- F3受控复制失败实际恢复为3旧/0新、host/service启动请求0；rollback本身失败时保备份且不启动。不是掉电原子事务或自动崩溃恢复保证。
+- F4正常对照与额外成员/截断列表API负控通过；测试截短主wait时真实观测109ms、keeper退出1067、文件字节4→4；这些不是生产超时常数。未知Job状态仍保目录。安全summary三条件满足、`NATIVE_REGRESSION_PASS`/exit0；不把API负控称真实多后代退役验证。
+- 首轮[run 52567055207](https://github.com/later0day/tailremote/actions/runs/52567055207)的真实FAIL保留：23旧目标通过、F4正常对照失败，HTTP/打包跳过。新run由正常追加源码触发，不是把旧run重跑改绿；[旧PR2](https://github.com/later0day/tailremote/pull/2)的预期exit3诊断及Mac安全红/CF中间失败也保留，不计作正式通过。
+- 01:19+08的已读收据中，Windows新run成功，但[CI Checks 52571372804](https://github.com/later0day/tailremote/actions/runs/52571372804)为queued，**不是全部CI通过**。本次未重查其终态。MD增量不匹配Windows工作流的paths；CI Checks的PR触发器无路径过滤，正常同步仍会自动触发，该新运行未在本文验收。代码结果复用上述同输入run，不以无新Windows run或新CI尚无结果称新pass。
+- 代码仍在 `fix/global-findings-20261229` / 草稿PR3，**未合并main（main仍fa0）**，未安装App/helper、部署Worker或发行更新包。真实更新/服务安装、生产root helper、实网媒体和host WSS故障恢复等未验边界保留。
+
 ### 2026-12-29：已合并源码与修复前验证
 
 最新已记录的 main 快照为 **`fa0a1b27c4ce6a2a9808a476ddaeb4323ec1d5cb`**（tree `8f5b83b9eed4781ab67a03aadc82a3f167a8ff0f`）。下面是**本轮新代码修复之前**的证据索引，不是随后修复的验收结果。原 feature `8f78dd651693f4fef6cbdc7daa77e6ef17aee87a` 已经合并并保留；它与该 main 的内容差异只有三份 README 和两张顶部 SVG，运行、测试、CI 与 Worker/web 输入相同。
@@ -11,13 +32,13 @@
 | e764 历史整合 | 303 唯一 XCTest、Worker35、JS77等原exit0记录见下节 | 只绑定该历史源码和其候选；后续有helper预算、UI文案和TailRTC提取差异，不能直接当fa0或新修复结果。 |
 | fa0 本地默认验证，22:16:22–22:18:37+08 | **311个唯一XCTest，0失败/skip，原exit0**；完整 `HostHTTPServerTests`，含真实loopback workerd/Chrome的8类API检查（不额外相加）；单次默认JS **77/77，exit0** | macOS15.7.3 arm64、Xcode26.3 / Swift6.2.4 / SDK26.2；配置、profile、依赖/build路径隔离。并非Windows SDK、更新真实安装、外网媒体或生产root helper验证。 |
 | 等价运行输入的已合并main158 | [Windows run 52520270721](https://github.com/later0day/tailremote/actions/runs/52520270721)：原生MSVC CTest23/23及HTTP36项通过；[CI Checks 52520270708](https://github.com/later0day/tailremote/actions/runs/52520270708)：总体failure，Mac因hosted runner容量取消、无steps；其余jobs实际执行 | 这是上述固定run的历史收据，不是fa0新触发CI全绿。TailRTC Linux MbedTLS/OpenSSL各9/9，Worker/DO38/38、Web默认77及DataChannel12通过；原生Arch的updater/terminal-fallback当前目标执行通过，不解释或改写旧组合exit1。Linux Wayland、Windows真实WinHTTP更新安装仍需独立证据。 |
-| 本轮后续macOS/Windows代码修复及文档整合 | **进行中：最终集成SHA、独立结论和新原生CI尚未取得** | 不预填未来commit、测试计数、安装/发布或安全结论；完成后追加精确源码和真实跑次，保留本表修复前性质。 |
+| 后续修复索引 | 代码整合、独立接受及定向/Windows原生结果见[2026-12-30小节](#fixes-20261230) | 本表保留fa0/e764修复前性质，不把它们的通过记录当作新修复验收。 |
 
 fa0 本地原日志摘要：Mac `mac-default.log` SHA256 `f4755025e858af255ce1cb12a4b9e718b071c624d856a25f128ea9df80e64584`；JS `portable-js.log` SHA256 `149a668cf3094c10ef789b9f1c64712c218f22b7f4b2b7ae5fafd7ae26c75763`。完整原始日志由维护者私下保管，不在公共文档暴露本机验收目录。
 
 ### 源码、运行App、Worker与候选必须分开
 
-- **源码**：上表是固定fa0及其修复前记录；文档修订/源码commit不会自动替换App或已安装helper。
+- **源码**：2026-12-30小节绑定修复分支的同tree受测对象；fa0表仍是修复前历史。文档修订/源码commit不会自动替换App或已安装helper。
 - **App/候选**：e764的已验签名候选来源仍有效，见[更新渠道中的历史候选说明](UPDATING-FORK.md#current-publication-boundary--当前发布边界)。后续候选须有自己的sourceRevision、binary/签名与安装收据；未安装不能写成当前运行。这里不读取或推断此刻App状态。
 - **Worker/web**：14:16:53+08的真实部署 `cd438df0-e52e-48ac-bc50-eeb42865d88e`、当时100%流量/36资产42HTTP记录见[部署第7节](CLOUDFLARE-DEPLOYMENT.md#deployment-20261229)；它不是本机311或未来代码修复部署成功的替身，也不是当前live GET。
 - **未验**：外部Windows客户端实际画面/声音/输入、真实host WSS连接级失联恢复、客户端socket abort传播、生产root helper启用后的ACK、真实更新安装各有独立边界。不能用UI示例、原生编码增长、同机UDP或旧绿日志覆盖它们。
