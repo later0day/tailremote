@@ -133,3 +133,23 @@ bun run wrangler rollback REVIEWED_VERSION_ID
 确认目标版本的代码、Secrets绑定和当前流量，不回退到缺撤销/租约或其它已知安全修复的历史版本；不通过删除DO数据、开启preview、禁鉴权或降级TLS“恢复”。代码回滚不是会话撤销，也不自动回滚Mac包。
 
 日常停用用 `tailremote cloudflare off`，它不影响原LAN/Tailscale会话。单个viewer用网页logout；需要撤销所有访问或怀疑泄漏时先停Mac所有cloud transport，管理员再经同样的私有输入流程轮换对应Secret，并验证旧凭据及旧登录失效。不要只依赖Secret轮换/关闭网页来断开P2P。
+
+<a id="deployment-20261229"></a>
+## 7. 本 fork 已部署记录（2026-12-29 的历史时点）
+
+2026-12-29 **14:16:53+08:00**，对既有服务的一次 Worker + 完整 web assets 发布成功，原命令 **exit 0**，未重试或回滚。发布使用受审生产源码 `e7640ec71fc38e4ef7f18e0aaf81cab4eb69c88d`；文档提交 `39e32f1650defd408cf69af09191734173866756` 的全部48项生产输入逐 blob 相同。
+
+记录的发布命令如下；当时的独立产物目录以变量代称：
+
+```sh
+# workers/ 目录；使用当时已锁定的 Bun 1.3.5 / Wrangler 4.177.0
+bun run wrangler deploy --config wrangler.toml --outdir "$worker_bundle_dir" --keep-vars --minify --upload-source-maps=false --message "Reviewed e7640ec71fc3 production inputs; docs 39e32f1650de"
+```
+
+- 实际 version 为 `cd438df0-e52e-48ac-bc50-eeb42865d88e`；14:18 的新鲜已授权管理 API 核对确认其**当时获100%流量**。该记录不代替以后对 live 版本的查询。
+- 实际 Worker bundle 为22,817 bytes，与预检SHA-256 `7b16fad57b0595bc9dc3b895c80cf0c91080e3e6cb3a28bd6686f2cca016943b`相同；36个资产共563,359 bytes，4个更新、32个复用，线上全部逐bytes/SHA匹配。
+- 发布后共42个只读GET：36个资产200且hash相同，公开config 200/cloudflare；匿名 `/api/relay/host-status` 为401，`/api/cloudflare`、`/api/status`、`/api/update`及缺失JS均404，没有HTML兜底吞掉管理/API路径。
+- 14:17:06的一次原Mac本机白名单样本为connected，录屏/辅助功能权限true、LAN enabled/listening均false。没有重启App、开新host、生产viewer、媒体/输入或故障注入；这不是异网收帧、不中断租约或恢复时间上界的证明。
+- 原绑定、Secret名称、持久数据、兼容配置、routes/schedules与关闭preview的状态保留；使用 `--keep-vars`，没有读取/导出Secret值、清数据、轮换凭据、扩scope或请求费用/计划变更。
+
+以上是已完成的控制面、静态资源与时点host状态记录，不是全平台或实网媒体验收。README的步骤GIF使用示例UI和空密码，与这次部署验证分开标注；后续原生源码/候选包也不能仅凭本记录视为已安装。

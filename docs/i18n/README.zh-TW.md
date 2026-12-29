@@ -32,19 +32,27 @@
 
 <br /><br />
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/hero-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="../assets/hero-light.svg" />
-  <img src="../assets/hero-dark.svg" width="900" alt="TailRemote: 小於 0.5 MB 的 macOS、Windows 與 Linux (Wayland) 原生主機端，透過 P2P WebRTC 向任意瀏覽器串流 120fps 硬體 HEVC" />
-</picture>
+<table>
+<tr><th>Mac 主機端 · Cloudflare 頁籤</th><th>瀏覽器 · 存取密鑰登入</th></tr>
+<tr>
+<td><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/cloudflare-preview/cloudflare-mac-zh-Hant-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="../assets/cloudflare-preview/cloudflare-mac-zh-Hant-light.png" />
+  <img src="../assets/cloudflare-preview/cloudflare-mac-zh-Hant-dark.png" width="440" alt="目前原生 Cloudflare 頁籤預覽，使用範例 Mac 與佔位 Worker 位址" title="目前原生 Cloudflare 頁籤預覽，使用範例 Mac 與佔位 Worker 位址" />
+</picture></td>
+<td><img src="../assets/cloudflare-preview/cloudflare-viewer-zh-Hant.png" width="440" alt="目前 Cloudflare 瀏覽器登入介面預覽，存取密鑰欄為空" title="目前 Cloudflare 瀏覽器登入介面預覽，存取密鑰欄為空" /></td>
+</tr>
+</table>
+<sub>介面來自本分支程式碼，使用範例資料與空密鑰。原生預覽包含已修正的 IPv4 備援提示；這些圖片不是進行中真實媒體工作階段的截圖。</sub>
+
+<p><img src="../assets/cloudflare-preview/cloudflare-steps.gif" width="900" alt="Mac 主機端與瀏覽器的 Cloudflare Direct 步驟範例：Cloudflare 頁籤、範例 Worker 位址及空密碼登入表單" title="範例：Mac Cloudflare 頁籤、複製範例 Worker 入口、瀏覽器登入表單" /></p>
+<sub>步驟介面範例（中英字幕）：Mac Cloudflare 頁籤 → 複製範例 Worker 位址 → 瀏覽器登入表單。密鑰留空，connected 僅為範例狀態，不代表實網連線或媒體成功。</sub>
 
 </div>
 
 <br />
 
-> 現代瀏覽器早已原生支援 WebRTC 硬體 HEVC 解碼，你的裝置之間也早有加密的 WireGuard 通道。但遠端桌面軟體仍然要求安裝上百 MB 的 Electron 用戶端、註冊雲端帳號與第三方中繼伺服器。
->
-> **TailRemote 就是那塊缺失的 0.5 MB 原生主機端。** 在 macOS、Windows 或 Linux (Wayland) 上安裝後，用任意電腦、iPad 或手機瀏覽器開啟連結或掃描 QR Code 即可直連 - 最高 120fps，點對點 P2P。
+> **Cloudflare Direct：保持 Mac App 執行，在瀏覽器開啟 Worker 位址。** Cloudflare 頁籤顯示信令連線與網頁入口；畫面、聲音和輸入走 UDP WebRTC 直連，對 IPv6 候選有界偏好，並提供 IPv4 STUN 候選；最終由瀏覽器選擇，仍取決於雙方 UDP 可達性。
 
 <br />
 
@@ -119,13 +127,21 @@
 
 ## 技術架構
 
+此圖描述 macOS 主機端的 Cloudflare 模式：Worker/SQLite DO 提供網頁、驗證、有限 API 與 SDP；畫面、音訊和輸入保持 P2P。IPv6 候選有界偏好，IPv4 STUN 候選與媒體使用同一 UDP socket，最終由瀏覽器選擇；兩個位址族都不保證可達。不增加 TURN/SFU/媒體中繼。原有 Tailscale、LAN 是另外的連線方式。
+
+```mermaid
+flowchart LR
+    Mac["Mac 主機端"]
+    Relay["Cloudflare Worker + SQLite DO"]
+    Browser["瀏覽器控制端"]
+    Mac -->|出站 WSS：驗證、狀態、有限 API、SDP| Relay
+    Browser <-->|HTTPS：網頁、登入、有限 API、SDP| Relay
+    Mac <-->|UDP WebRTC 直連：畫面、聲音、輸入| Browser
+```
+
+下方原生技術堆疊與效能圖保留為上游參考，不是本次 Cloudflare 部署的實測結果。
+
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/arch-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="../assets/arch-light.svg" />
-  <img src="../assets/arch-dark.svg" width="900" alt="TailRemote 零中繼 P2P 架構：任意瀏覽器透過 Tailscale WireGuard 或區域網路以 WebRTC DTLS/SRTP 直連 macOS、Windows 或 Linux 主機端，無須雲端中繼伺服器" />
-</picture>
-<br /><br />
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/stack-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="../assets/stack-light.svg" />

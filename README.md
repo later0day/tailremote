@@ -32,19 +32,27 @@
 
 <br /><br />
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
-  <img src="docs/assets/hero-dark.svg" width="900" alt="TailRemote: under-0.5 MB native macOS, Windows, and Linux (Wayland) remote desktop host streaming 120fps hardware HEVC via P2P WebRTC to any browser over Tailscale or LAN" />
-</picture>
+<table>
+<tr><th>Mac host · Cloudflare tab</th><th>Browser · access-key login</th></tr>
+<tr>
+<td><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/cloudflare-preview/cloudflare-mac-en-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/cloudflare-preview/cloudflare-mac-en-light.png" />
+  <img src="docs/assets/cloudflare-preview/cloudflare-mac-en-dark.png" width="440" alt="Current native Cloudflare tab preview with example Mac and placeholder Worker URL" title="Current native Cloudflare tab preview with example Mac and placeholder Worker URL" />
+</picture></td>
+<td><img src="docs/assets/cloudflare-preview/cloudflare-viewer-en.png" width="440" alt="Current Cloudflare browser login preview with an empty access-key field" title="Current Cloudflare browser login preview with an empty access-key field" /></td>
+</tr>
+</table>
+<sub>UI previews from this branch, with example data and an empty access key. The native preview includes the corrected IPv4 fallback hint. These are not screenshots of a live media session.</sub>
+
+<p><img src="docs/assets/cloudflare-preview/cloudflare-steps.gif" width="900" alt="Cloudflare Direct UI steps for a Mac host and browser: example Cloudflare tab, example Worker link, and blank access-key form" title="Example: Mac Cloudflare tab, copy the example Worker link, then open browser login" /></p>
+<sub>UI steps example (English/Chinese): Mac Cloudflare tab → copy an example Worker URL → browser access-key form. The key is blank and the connected label is sample data, not a live network or media result.</sub>
 
 </div>
 
 <br />
 
-> Every modern browser already decodes hardware HEVC over WebRTC. Your devices already share an encrypted WireGuard tunnel. Yet remote desktop software still demands 100 MB Electron clients, cloud accounts, and third-party relays.
->
-> **TailRemote is the missing 0.5 MB native host.** Install it on macOS, Windows, or Linux (Wayland), open a link or scan a QR code on any desktop, iPad, or phone, and your screen is right there - at up to 120fps, peer-to-peer.
+> **Cloudflare Direct: keep the Mac running, then open the Worker URL in a browser.** The Cloudflare tab shows the signaling connection and browser entry. Video, audio and input use direct UDP WebRTC, with a bounded IPv6 preference and IPv4 STUN candidates; browser nomination and UDP reachability determine the path.
 
 <br />
 
@@ -157,13 +165,21 @@ The [validation record](docs/CLOUDFLARE-DIRECT-VALIDATION.md#current-source-base
 
 ## Under the Hood
 
+Cloudflare mode for a macOS host. The Worker/SQLite DO serves the web UI and handles authentication, limited API traffic and SDP; media, audio and input stay P2P. IPv6 candidates receive a bounded preference; IPv4 STUN candidates use the same media socket. The browser nominates the path, and neither family is guaranteed reachable. No TURN/SFU/media relay is added. Existing Tailscale and LAN modes are separate options.
+
+```mermaid
+flowchart LR
+    Mac["Mac host"]
+    Relay["Cloudflare Worker + SQLite DO"]
+    Browser["Browser viewer"]
+    Mac -->|Outbound WSS: auth, status, limited API, SDP| Relay
+    Browser <-->|HTTPS: web assets, login, limited API, SDP| Relay
+    Mac <-->|Direct UDP WebRTC: video, audio, input| Browser
+```
+
+The native-stack and performance graphics below are retained upstream references, not measurements of this Cloudflare deployment.
+
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/arch-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/arch-light.svg" />
-  <img src="docs/assets/arch-dark.svg" width="900" alt="TailRemote zero-relay P2P architecture: any browser connects directly to the macOS, Windows, or Linux host via WebRTC DTLS/SRTP over Tailscale WireGuard or LAN with no cloud server" />
-</picture>
-<br /><br />
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stack-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/stack-light.svg" />

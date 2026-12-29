@@ -1,0 +1,113 @@
+{
+  "base_production_source": "e7640ec71fc38e4ef7f18e0aaf81cab4eb69c88d",
+  "native_components": [
+    "macos/Sources/TailRemote/UI/MainWindowComponents.swift",
+    "macos/Sources/TailRemote/UI/MainWindowControls.swift",
+    "macos/Sources/TailRemote/UI/HubShareCards.swift",
+    "macos/Sources/TailRemote/UI/AppLanguage.swift",
+    "macos/Sources/TailRemote/UI/AppLanguageStrings.swift"
+  ],
+  "native_preview": "Real AppKit components rendered offscreen with example state and the three corrected cloudflare.mediaHelp translations. Not a running host or a screenshot of the user desktop.",
+  "browser_preview": "Unmodified web UI rendered in isolated Chromium against a loopback-only synthetic config/401 endpoint. Password blank; no login, peer connection, media or input.",
+  "steps_gif": {
+    "source_pngs": [
+      "cloudflare-mac-en-dark.png",
+      "cloudflare-viewer-en.png"
+    ],
+    "encoding": "System AppKit/ImageIO, no downloaded encoder; full first frame and optimized delta frames",
+    "frame_count": 3,
+    "durations_seconds": [
+      2.6,
+      3.2,
+      3.8
+    ],
+    "duration_seconds": 9.6,
+    "loop_count": 0,
+    "captions": "English/Chinese; Example / 示例 visible in every frame",
+    "meaning": "UI step illustration only. Connected state is example data; no actual copy, login, peer, remote desktop, video/audio/input or real-network success is shown.",
+    "new_capture_or_production_access": false
+  },
+  "captured_at": "2026-12-29",
+  "privacy": "Example names and placeholder Worker URL only; no production credentials, account, device or session identifiers.",
+  "assets": [
+    {
+      "path": "docs/assets/cloudflare-preview/cloudflare-mac-en-dark.png",
+      "bytes": 92318,
+      "width": 1000,
+      "height": 740,
+      "sha256": "8ce3bde99af8c2caad741e456f63561ab4a048ecb28fe61536fd176a1766cea0"
+    },
+    {
+      "path": "docs/assets/cloudflare-preview/cloudflare-mac-en-light.png",
+      "bytes": 91351,
+      "width": 1000,
+      "height": 740,
+      "sha256": "b64befd5d71c7a218a39d89aa6e9faa46748e0a269fe72d8b71a1bc127b0dd4f"
+    },
+    {
+      "path": "docs/assets/cloudflare-preview/cloudflare-mac-zh-Hans-dark.png",
+      "bytes": 90405,
+      "width": 1000,
+      "height": 740,
+      "sha256": "5da0112a30bbf180c940ae5e4dfbcebdf18f1de215a19d5feb47a96c39415461"
+    },
+    {
+      "path": "docs/assets/cloudflare-preview/cloudflare-mac-zh-Hans-light.png",
+      "bytes": 88914,
+      "width": 1000,
+      "height": 740,
+      "sha256": "5c093e1fd2f6d3db465cfa4fbb11be3c49e16a8b5e6365e9ab7f5e512c1a9ee0"
+    },
+    {
+      "path": "docs/assets/cloudflare-preview/cloudflare-mac-zh-Hant-dark.png",
+      "bytes": 92645,
+      "width": 1000,
+      "height": 740,
+      "sha256": "f9a4b6d0c5b25e0faaf0f6807f76783ab97b4d582a73d5e477c03576a889ef31"
+    },
+    {
+      "path": "docs/assets/cloudflare-preview/cloudflare-mac-zh-Hant-light.png",
+      "bytes": 91734,
+      "width": 1000,
+      "height": 740,
+      "sha256": "1599f4e7f557de246e7105772247455e21c7be0683231d60127f591ca800dd95"
+    },
+    {
+      "path": "docs/assets/cloudflare-preview/cloudflare-viewer-en.png",
+      "bytes": 46474,
+      "width": 1000,
+      "height": 740,
+      "sha256": "bd37a382d710bdba49254590c2cc3d66297de44ce08095814dbee5a6c52a1951"
+    },
+    {
+      "path": "docs/assets/cloudflare-preview/cloudflare-viewer-zh-Hans.png",
+      "bytes": 43418,
+      "width": 1000,
+      "height": 740,
+      "sha256": "83a67d018dc50fad8467dae02d53ae5bf18e8fa7d54fbd3e75db521bbc9acc51"
+    },
+    {
+      "path": "docs/assets/cloudflare-preview/cloudflare-viewer-zh-Hant.png",
+      "bytes": 45549,
+      "width": 1000,
+      "height": 740,
+      "sha256": "1a7c9055d8f4f0cf07d033a08b4c41f10e02a4852fa6dfa2d6857f9380fb05a8"
+    },
+    {
+      "bytes": 87942,
+      "width": 900,
+      "height": 768,
+      "sha256": "492eec6e5f0e8c83aa24da0156518969999f0bb5993e0fad8034e8e7a53df154",
+      "frame_count": 3,
+      "duration_seconds": 9.6,
+      "delay_centiseconds": [
+        260,
+        320,
+        380
+      ],
+      "loop_count": 0,
+      "path": "docs/assets/cloudflare-preview/cloudflare-steps.gif",
+      "format": "GIF89a"
+    }
+  ]
+}

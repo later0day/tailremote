@@ -32,19 +32,27 @@
 
 <br /><br />
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/hero-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="../assets/hero-light.svg" />
-  <img src="../assets/hero-dark.svg" width="900" alt="TailRemote: 小于 0.5 MB 的 macOS、Windows 与 Linux (Wayland) 原生被控端，通过 P2P WebRTC 向任意浏览器串流 120fps 硬件 HEVC" />
-</picture>
+<table>
+<tr><th>Mac 被控端 · Cloudflare 页签</th><th>浏览器 · 访问密钥登录</th></tr>
+<tr>
+<td><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/cloudflare-preview/cloudflare-mac-zh-Hans-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="../assets/cloudflare-preview/cloudflare-mac-zh-Hans-light.png" />
+  <img src="../assets/cloudflare-preview/cloudflare-mac-zh-Hans-dark.png" width="440" alt="当前原生 Cloudflare 页签预览，使用示例 Mac 和占位 Worker 地址" title="当前原生 Cloudflare 页签预览，使用示例 Mac 和占位 Worker 地址" />
+</picture></td>
+<td><img src="../assets/cloudflare-preview/cloudflare-viewer-zh-Hans.png" width="440" alt="当前 Cloudflare 浏览器登录界面预览，访问密钥框为空" title="当前 Cloudflare 浏览器登录界面预览，访问密钥框为空" /></td>
+</tr>
+</table>
+<sub>界面来自本分支代码，使用示例数据与空密钥。原生预览包含已修正的 IPv4 回退提示；这些图片不是正在进行的真实媒体会话截图。</sub>
+
+<p><img src="../assets/cloudflare-preview/cloudflare-steps.gif" width="900" alt="Mac 被控端与浏览器的 Cloudflare Direct 步骤示例：Cloudflare 页签、示例 Worker 地址及空密码登录表单" title="示例：Mac Cloudflare 页签、复制示例 Worker 入口、浏览器登录表单" /></p>
+<sub>步骤界面示例（中英字幕）：Mac Cloudflare 页签 → 复制示例 Worker 地址 → 浏览器登录表单。密钥留空，connected 仅为示例状态，不代表实网连接或媒体成功。</sub>
 
 </div>
 
 <br />
 
-> 现代浏览器早已原生支持 WebRTC 硬件 HEVC 解码，你的设备之间也早已有了加密的 WireGuard 隧道。但远程桌面软件依然要求你安装上百 MB 的 Electron 客户端、注册云端账号、经过第三方中转服务器。
->
-> **TailRemote 就是那块缺失的 0.5 MB 原生被控端。** 在 macOS、Windows 或 Linux (Wayland) 上安装后，用任意电脑、iPad 或手机浏览器打开链接或扫码即可直连，最高 120fps，端到端 P2P。
+> **Cloudflare Direct：保持 Mac App 运行，在浏览器打开 Worker 地址。** Cloudflare 页签显示信令连接与网页入口；画面、声音和输入走 UDP WebRTC 直连，对 IPv6 候选有界偏好，并提供 IPv4 STUN 候选；最终由浏览器选择，仍取决于双方 UDP 可达性。
 
 <br />
 
@@ -121,13 +129,21 @@
 
 ## 技术架构
 
+此图描述 macOS 被控端的 Cloudflare 模式：Worker/SQLite DO 提供网页、鉴权、有限 API 和 SDP；画面、音频与输入保持 P2P。IPv6 候选有界偏好，IPv4 STUN 候选与媒体使用同一 UDP socket，最终由浏览器选择；两个地址族都不保证可达。不增加 TURN/SFU/媒体中继。原有 Tailscale、LAN 是另外的连接方式。
+
+```mermaid
+flowchart LR
+    Mac["Mac 被控端"]
+    Relay["Cloudflare Worker + SQLite DO"]
+    Browser["浏览器控制端"]
+    Mac -->|出站 WSS：鉴权、状态、有限 API、SDP| Relay
+    Browser <-->|HTTPS：网页、登录、有限 API、SDP| Relay
+    Mac <-->|UDP WebRTC 直连：画面、声音、输入| Browser
+```
+
+下方原生技术栈及性能图保留为上游参考，不是本次 Cloudflare 部署的实测结果。
+
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/arch-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="../assets/arch-light.svg" />
-  <img src="../assets/arch-dark.svg" width="900" alt="TailRemote 零中转 P2P 架构：任意浏览器通过 Tailscale WireGuard 或局域网以 WebRTC DTLS/SRTP 直连 macOS、Windows 或 Linux 被控端，无需云端中转服务器" />
-</picture>
-<br /><br />
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/stack-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="../assets/stack-light.svg" />
