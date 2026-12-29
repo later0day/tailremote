@@ -31,10 +31,11 @@
 <br /><br />
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.svg" />
-  <img src="docs/assets/hero-dark.svg" width="900" alt="TailRemote original app overview: native host home window and browser viewer illustration" />
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-modes-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-modes-light.svg" />
+  <img src="docs/assets/hero-modes-dark.svg" width="900" alt="TailRemote animated UI illustration: Tailscale, LAN / VPN and Cloudflare; Cloudflare host is Mac only" />
 </picture>
+<sub>UI illustration with example URLs, not live media. Each mode is shown for six seconds; Cloudflare is also the initial and reduced-motion view. Cloudflare native host: Mac only; Windows/Linux can use the browser viewer.</sub>
 
 </div>
 

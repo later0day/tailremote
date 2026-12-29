@@ -31,10 +31,11 @@
 <br /><br />
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/hero-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="../assets/hero-light.svg" />
-  <img src="../assets/hero-dark.svg" width="900" alt="TailRemote 原應用程式首頁展示：原生主機端主視窗與瀏覽器控制端示意圖" />
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/hero-modes-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="../assets/hero-modes-light.svg" />
+  <img src="../assets/hero-modes-dark.svg" width="900" alt="TailRemote 三模式介面動畫：Tailscale、區域網路/VPN 與 Cloudflare；Cloudflare 主機端僅限 Mac" />
 </picture>
+<sub>介面示意與佔位位址，非實網媒體。三種模式各展示六秒，初始及減少動態效果時顯示 Cloudflare。Cloudflare 原生主機端僅限 Mac，Windows/Linux 可用瀏覽器控制。</sub>
 
 </div>
 
