@@ -10,9 +10,57 @@ and tar archive from the same build together.
 on this repository's `main` branch. It requests another attempt only when all
 unsuccessful jobs have no executed steps and GitHub check annotations explicitly
 report a hosted runner capacity failure. It checks the current attempt to avoid
-duplicating a manual retry and stops after three attempts. Test failures,
+duplicating a manual retry and stops after three attempts. It repeats the run,
+attempt and cancellation checks immediately before requesting a rerun. Test failures,
 compilation errors, manual cancellations, and unknown failures need inspection.
 It uses `GITHUB_TOKEN`; a personal access token or a local watchdog is unnecessary.
+
+For `CI Checks` push and dispatch runs, both checks also require the current
+`main` SHA and no newer same-repository push/dispatch run of that workflow,
+including a newer run for the same SHA. Failed or incomplete reads cannot
+authorize a retry. Reruns use a separate concurrency group for their run ID;
+they cannot cancel or replace the newest first attempt if a push races the final
+API check. `Release` dispatches may intentionally build an older SHA, so they
+retain the attempt/cancellation guards without the latest-main requirement.
+
+The existing macOS job also configures a separate build directory under
+`RUNNER_TEMP`, builds only `test_ipv6_address_flags`, and runs only that CTest
+with `--no-tests=error`. The full `HostHTTPServerTests` Swift filter, including
+the DirectIPv6 four-slot regressions, remains in place. Changes to the native
+IPv4 media helper trigger this job, but public STUN/media integration stays
+explicitly opt-in; it is not executed by default CI.
+
+Both Windows workflows resolve the compiler through a temporary CMake probe
+before restoring Mbed TLS. The cache key and bootstrap stamp include the actual
+MSVC compiler version, full `cl.exe` file version and hash, Visual Studio
+instance/generator, tools version, and host/target architecture. Both LTCG
+library configurations pin the probed generator, instance and tools version.
+Missing compiler metadata fails before cache reuse; a changed identity rebuilds
+the libraries. There is no generic `unknown` or prefix fallback cache. macOS CI
+also includes the selected Xcode version/build in its thin-LTO cache key, as
+Release already does; the shell bootstrap's local stamp policy is unchanged.
+
+Before creating a Release or uploading draft assets, the publish step reads the
+remote tag, fetches an existing tag without changing any tags, peels it to a
+commit and requires it to equal `GITHUB_SHA`. This applies even if no Release
+exists yet. Only a confirmed absent tag may use `--target` to create one. Remote
+read errors, non-commit tags, and unknown release metadata fail closed. Release
+metadata is read as paginated structured JSON; API failure is not treated as
+absence. Published releases remain immutable, and external unsigned Windows
+artifacts still force a draft. No tags are moved or deleted automatically.
+An existing draft without a verifiable remote tag cannot replace assets.
+
+Offline recovery contracts run with:
+
+```sh
+node --test tests/retry-capacity.test.mjs
+python3 -m unittest -v tests/macos/test_release_contract.py tests/macos/test_ci_delivery_contract.py
+```
+
+The publish fixtures use temporary
+local Git repositories and a structured `gh` stub, never a real release. The
+cross-platform MSVC contracts verify wiring and reject a non-MSVC CMake probe;
+an actual Windows build is still needed to validate MSVC/LTCG execution.
 
 This policy reduces manual recovery; both hosted macOS labels can still lack
 capacity. Job timeouts limit execution time, not time waiting for a runner.

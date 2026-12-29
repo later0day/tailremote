@@ -20,12 +20,14 @@ on:
       - 'tests/linux/**'
       - 'tests/media/**'
       - 'tests/macos/**'
+      - 'tests/native-ipv4-media.py'
       - 'tailrtc/**'
       - 'linux/**'
       - 'macos/**'
       - 'shared/**'
       - '.github/workflows/ci-checks.yml'
       - '.github/workflows/release.yml'
+      - '.github/workflows/build-windows.yml'
       - '.github/workflows/retry-capacity.yml'
       - 'scripts/retry-capacity.cjs'
   workflow_dispatch:
@@ -34,7 +36,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-checks-${{ github.ref }}
+  # A rerun cannot cancel/replace the latest first attempt, even if a new push
+  # arrives between the retry script's final freshness check and the API call.
+  group: ci-checks-${{ github.ref }}-${{ github.run_attempt == 1 && 'latest' || format('retry-{0}', github.run_id) }}
   cancel-in-progress: true
 
 jobs:
@@ -128,7 +132,7 @@ jobs:
               linux/*|tests/linux/*|tests/media/*)
                 linux=true
                 ;;
-              macos/*|tests/macos/*|.github/workflows/release.yml)
+              macos/*|tests/macos/*|tests/native-ipv4-media.py|.github/workflows/release.yml|.github/workflows/build-windows.yml)
                 macos=true
                 ;;
             esac
@@ -317,14 +321,30 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      - name: Identify macOS Xcode for the thin-LTO cache
+        id: xcode
+        run: |
+          XCODE_INFO=$(xcodebuild -version)
+          [[ -n "$XCODE_INFO" ]]
+          echo "$XCODE_INFO"
+          VER=$(printf '%s\n' "$XCODE_INFO" | tr '\n' '-' | tr -cs 'A-Za-z0-9._-' '_')
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
       - name: Cache Mbed TLS (macOS)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: tailrtc/.deps/mbedtls-min
-          key: mbedtls-macos-${{ runner.arch }}-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.sh', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/apple_alt/**') }}
+          key: mbedtls-macos-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.sh', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/apple_alt/**') }}
 
       - name: Build minimal Mbed TLS 3.6.x
         run: ./tailrtc/scripts/build_mbedtls_min.sh
+
+      - name: Run Darwin IPv6 address flag regression
+        run: |
+          BUILD_DIR="${RUNNER_TEMP}/tailremote-ipv6-flags"
+          cmake -S tailrtc -B "$BUILD_DIR" -DTAILRTC_BUILD_TESTS=ON
+          cmake --build "$BUILD_DIR" --target test_ipv6_address_flags --parallel
+          ctest --test-dir "$BUILD_DIR" --output-on-failure --no-tests=error -R '^test_ipv6_address_flags$'
 
       - name: Set up Node.js for Swift/workerd/browser integration
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -343,4 +363,4 @@ jobs:
         run: swift test --package-path macos --filter HostHTTPServerTests
 
       - name: Run macOS release contract tests
-        run: python3 -m unittest -v tests/macos/test_release_contract.py
+        run: python3 -m unittest -v tests/macos/test_release_contract.py tests/macos/test_ci_delivery_contract.py
