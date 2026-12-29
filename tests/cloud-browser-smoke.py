@@ -103,12 +103,15 @@ def chrome_session(chrome_path, *, startup_timeout=30):
     chrome = cdp = None
     try:
         flags = [chrome_path, '--headless=new', '--disable-extensions',
+                 '--disable-background-networking',
                  '--no-first-run', '--no-default-browser-check',
                  f'--user-data-dir={profile}', '--remote-debugging-port=0',
                  f"--lang={os.environ.get('WEB_SMOKE_LANG', 'en-US')}",
                  '--window-size=1280,900']
         if platform.system() == 'Linux':
             flags.extend(['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'])
+        if platform.system() == 'Darwin':
+            flags.append('--use-mock-keychain')
         flags.append('about:blank')
         stderr_file = profile / 'chrome-stderr.log'
         with stderr_file.open('wb') as stderr_handle:
