@@ -19,6 +19,8 @@
 #include <algorithm>
 #include <cwchar>
 #include <cstdio>
+#include <cstddef>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -60,6 +62,8 @@ struct State {
     unsigned hardenCalls = 0, retireRequests = 0;
     unsigned primaryWaitCalls = 0, assignFailures = 0, resumeFailures = 0, queryFailures = 0;
     unsigned createFailures = 0, jobFailures = 0;
+    unsigned memberQueries = 0, memberDelayLeft = 0, memberDelayInjected = 0, truncatedLists = 0;
+    DWORD lastMemberCount = MAXDWORD, lastAssignedCount = MAXDWORD;
     bool serviceRunning = false, extracting = false, childSlow = false;
     unsigned serviceStops = 0, serviceStarts = 0, shellStarts = 0, firewall = 0;
     HANDLE job = nullptr, ownedProcess = nullptr, ready = nullptr;
@@ -279,8 +283,48 @@ BOOL WINAPI probeTerminateProcess(HANDLE process, UINT code) {
 BOOL WINAPI probeQueryInformationJobObject(HANDLE job, JOBOBJECTINFOCLASS type, LPVOID info, DWORD size, LPDWORD returned) {
     auto* s = probe::active;
     if (!s || job != s->productionJob) { probe::forbidden("unowned-job-query"); return FALSE; }
-    if (s->unknownRetirement) { ++s->queryFailures; SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
-    return ::QueryInformationJobObject(job, type, info, size, returned);
+    if (s->unknownRetirement) {
+        ++s->queryFailures;
+        if (s->queryFailures == 1) std::printf("EVENT injected_job_query_failure pid=%lu\n",s->childPid);
+        SetLastError(ERROR_ACCESS_DENIED); return FALSE;
+    }
+    const BOOL ok = ::QueryInformationJobObject(job, type, info, size, returned);
+    const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+    if (type == JobObjectBasicProcessIdList && ok) {
+        ++s->memberQueries;
+        auto* list = static_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST*>(info);
+        const DWORD actual = list->NumberOfProcessIdsInList;
+        bool injected = false;
+        if (s->memberDelayLeft && actual <= 1 && list->NumberOfAssignedProcesses == actual &&
+            size >= offsetof(JOBOBJECT_BASIC_PROCESS_ID_LIST,ProcessIdList)+(actual+1)*sizeof(ULONG_PTR)) {
+            // Negative control only: first report an extra member, then a
+            // truncated list. Both must be rejected before a complete list.
+            // No process is opened or killed by this synthetic membership.
+            if (s->memberDelayLeft == 2) {
+                const ULONG_PTR extra = GetCurrentProcessId();
+                auto* slot = static_cast<BYTE*>(info)+offsetof(JOBOBJECT_BASIC_PROCESS_ID_LIST,ProcessIdList)+actual*sizeof(ULONG_PTR);
+                std::memcpy(slot,&extra,sizeof(extra));
+                list->NumberOfAssignedProcesses = list->NumberOfProcessIdsInList = actual+1;
+            } else {
+                list->NumberOfAssignedProcesses = actual+1;
+                ++s->truncatedLists;
+            }
+            --s->memberDelayLeft; ++s->memberDelayInjected; injected = true;
+        }
+        if (s->lastMemberCount != list->NumberOfProcessIdsInList ||
+            s->lastAssignedCount != list->NumberOfAssignedProcesses || injected) {
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting{};
+            const BOOL counted = ::QueryInformationJobObject(job,JobObjectBasicAccountingInformation,
+                &accounting,sizeof(accounting),nullptr);
+            std::printf("EVENT native_job_members pid=%lu actual=%lu reported=%lu assigned=%lu "
+                        "accounting_ok=%d accounting_active=%lu delayed_member=%d\n",s->childPid,actual,
+                        list->NumberOfProcessIdsInList,list->NumberOfAssignedProcesses,counted,accounting.ActiveProcesses,injected);
+            s->lastMemberCount = list->NumberOfProcessIdsInList;
+            s->lastAssignedCount = list->NumberOfAssignedProcesses;
+        }
+    } else if (!ok) std::printf("EVENT native_job_query_failed pid=%lu error=%lu\n",s->childPid,error);
+    SetLastError(error);
+    return ok;
 }
 
 namespace tv::fs {
@@ -656,7 +700,8 @@ bool f4(const wchar_t* name) {
     State s;
     Scope scope(s);
     s.label = name;
-    const bool control = s.label == L"f4-control";
+    const bool control = s.label == L"f4-control" || s.label == L"f4-members-pending";
+    if (s.label == L"f4-members-pending") s.memberDelayLeft = 2;
     s.failJob = s.label == L"f4-job-failed";
     s.failCreate = s.label == L"f4-create-failed";
     s.failAssign = s.label == L"f4-assign-failed";
@@ -691,6 +736,8 @@ bool f4(const wchar_t* name) {
         std::printf("REGRESSION F4 caller=%s update_retained=%d error_has_recovery_path=%d\n",
             utf8(s.label).c_str(),retained,error.find(utf8(s.update)) != std::string::npos);
     } else result = tv::updater::extractZipWithTar(archive, s.stage, error, &safe);
+    std::printf("F4_RESULT name=%s result=%d safe_to_cleanup=%d error=%s\n",utf8(s.label).c_str(),
+        result,s.caller ? -1 : static_cast<int>(safe),error.c_str());
     if (s.failJob || s.failCreate) {
         REQUIRE(!result && safe && !s.ownedProcess && !s.childPid);
         REQUIRE((s.failJob && s.jobFailures == 1) || (s.failCreate && s.createFailures == 1 && s.jobClosed));
@@ -712,21 +759,27 @@ bool f4(const wchar_t* name) {
     Sleep(150);
     const auto after = ownedSize(heartbeat);
     DWORD later = STILL_ACTIVE; REQUIRE(GetExitCodeProcess(s.ownedProcess,&later));
+    std::printf("F4_EXIT_OBSERVATION name=%s result=%d wait=%lu exit=%lu later=%lu before=%lld after=%lld\n",
+        utf8(s.label).c_str(),result,s.waitResult,exit,later,before,after);
     REQUIRE(after == before && later != STILL_ACTIVE);
     if (control) {
         REQUIRE(result && s.waitResult == WAIT_OBJECT_0 && exit == 0 && before > 0);
+        REQUIRE(s.retireRequests == 0);
     } else {
         REQUIRE(!result && s.retireRequests > 0);
         if (!s.failAssign && !s.failResume && !s.failWait) REQUIRE(s.waitResult == WAIT_TIMEOUT && s.waitElapsed >= 80);
     }
     if (!s.caller) REQUIRE(safe == !s.unknownRetirement);
     if (s.unknownRetirement) REQUIRE(error.find("staging retained") != std::string::npos);
+    if (s.label == L"f4-members-pending")
+        REQUIRE(s.memberDelayInjected == 2 && s.memberDelayLeft == 0 && s.truncatedLists == 1 && s.memberQueries >= 3);
     std::printf("REGRESSION F4 name=%s result=%d wait=%lu elapsed_ms=%llu safe_to_cleanup=%d "
                 "pid=%lu exit_before=%lu exit_after=%lu bytes_before=%lld bytes_after=%lld retired_by_product=%u\n",
                 utf8(s.label).c_str(),result,s.waitResult,s.waitElapsed,s.caller ? -1 : static_cast<int>(safe),
                 s.childPid,exit,later,before,after,s.retireRequests);
     std::printf("PRECONDITIONS F4 primary_waits=%u assign_failures=%u resume_failures=%u query_failures=%u "
-                "production_job_closed=%d valid=1\n",s.primaryWaitCalls,s.assignFailures,s.resumeFailures,s.queryFailures,s.jobClosed);
+                "production_job_closed=%d member_queries=%u delayed_members=%u truncated_lists=%u valid=1\n",s.primaryWaitCalls,
+                s.assignFailures,s.resumeFailures,s.queryFailures,s.jobClosed,s.memberQueries,s.memberDelayInjected,s.truncatedLists);
     REQUIRE(s.stopChild()); // child exit/no-write already verified above
     REQUIRE(tv::fs::removeAll(s.update) && !tv::fs::exists(s.update));
     REQUIRE(violations == 0);
@@ -773,7 +826,7 @@ int wmain(int argc, wchar_t** argv) {
     valid &= probe::f3(L"f3-backup-fail");
     valid &= probe::f3(L"f3-rollback-fail");
     valid &= probe::helperRetention();
-    for (const auto* name : {L"f4-control", L"f4-timeout", L"f4-job-failed", L"f4-create-failed",
+    for (const auto* name : {L"f4-control", L"f4-members-pending", L"f4-timeout", L"f4-job-failed", L"f4-create-failed",
          L"f4-assign-failed", L"f4-resume-failed", L"f4-wait-failed", L"f4-unknown", L"f4-caller-clean", L"f4-caller-retain"})
         valid &= probe::f4(name);
     const bool cleaned = tv::fs::removeAll(probe::root) && !tv::fs::exists(probe::root);

@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cwchar>
 #include <cstdio>
+#include <cstddef>
 
 namespace tv::updater {
 namespace {
@@ -102,22 +103,39 @@ struct ExtractionProcess {
     bool quiescent() const {
         if (!child.hProcess || WaitForSingleObject(child.hProcess, 0) != WAIT_OBJECT_0) return false;
         if (!assigned) return true;
-        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
-        return QueryInformationJobObject(job, JobObjectBasicAccountingInformation,
-                                         &info, sizeof(info), nullptr) && info.ActiveProcesses == 0;
+        // Accounting.ActiveProcesses can retain an exited process while its
+        // handles are held. A complete member list may therefore still name
+        // our signaled primary; no other member may remain unconfirmed.
+        struct ProcessList {
+            DWORD assigned = 0, count = 0;
+            ULONG_PTR ids[64]{};
+        } members;
+        static_assert(offsetof(ProcessList, ids) == offsetof(JOBOBJECT_BASIC_PROCESS_ID_LIST, ProcessIdList));
+        if (!QueryInformationJobObject(job, JobObjectBasicProcessIdList, &members, sizeof(members), nullptr) ||
+            members.count > 64 || members.count != members.assigned) return false;
+        const DWORD primary = GetProcessId(child.hProcess);
+        if (!primary) return false;
+        for (DWORD i = 0; i < members.count; ++i)
+            if (members.ids[i] != primary) return false;
+        return true;
     }
 
-    bool stopAndWait() const {
-        // A failed termination request alone is inconclusive. Confirm both the
-        // exact process and, once assigned, every process in our private job.
-        if (assigned) TerminateJobObject(job, ERROR_PROCESS_ABORTED);
-        else if (child.hProcess) TerminateProcess(child.hProcess, ERROR_PROCESS_ABORTED);
-        const ULONGLONG deadline = GetTickCount64() + 5000;
+    bool waitUntilQuiescent(ULONGLONG deadline) const {
         do {
             if (quiescent()) return true;
+            if (GetTickCount64() >= deadline) return false;
             Sleep(20);
         } while (GetTickCount64() < deadline);
         return quiescent();
+    }
+
+    bool stopAndWait(ULONGLONG deadline = 0) const {
+        // A failed termination request alone is inconclusive. Confirm both the
+        // exact process and, once assigned, every process in our private job.
+        if (!deadline) deadline = GetTickCount64() + 5000;
+        if (assigned) TerminateJobObject(job, ERROR_PROCESS_ABORTED);
+        else if (child.hProcess) TerminateProcess(child.hProcess, ERROR_PROCESS_ABORTED);
+        return waitUntilQuiescent(deadline);
     }
 };
 
@@ -152,8 +170,9 @@ bool extractZipWithTar(const std::wstring& zipPath, const std::wstring& destDir,
         return false;
     }
     if (safeToCleanup) *safeToCleanup = false;
+    ULONGLONG exitDeadline = 0;
     auto failed = [&](const char* message) {
-        const bool stopped = owned.stopAndWait();
+        const bool stopped = owned.stopAndWait(exitDeadline);
         if (safeToCleanup) *safeToCleanup = stopped;
         error = stopped ? message : "Extraction process exit could not be confirmed; staging retained";
         return false;
@@ -167,7 +186,10 @@ bool extractZipWithTar(const std::wstring& zipPath, const std::wstring& destDir,
     const DWORD wait = WaitForSingleObject(owned.child.hProcess, 60000);
     DWORD exitCode = 1;
     const BOOL gotCode = GetExitCodeProcess(owned.child.hProcess, &exitCode);
-    if (wait != WAIT_OBJECT_0 || !gotCode || exitCode != 0 || !owned.quiescent())
+    if (wait != WAIT_OBJECT_0 || !gotCode || exitCode != 0)
+        return failed("Failed to extract update archive");
+    exitDeadline = GetTickCount64() + 5000;
+    if (!owned.waitUntilQuiescent(exitDeadline))
         return failed("Failed to extract update archive");
     if (safeToCleanup) *safeToCleanup = true;
     return true;
