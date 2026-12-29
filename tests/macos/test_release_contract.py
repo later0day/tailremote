@@ -1,4 +1,6 @@
 import shutil
+import json
+import os
 import stat
 import subprocess
 import tempfile
@@ -329,6 +331,125 @@ class MacOSReleaseContractTest(unittest.TestCase):
                     capture_output=True, text=True, check=False,
                 )
                 self.assertEqual(proc.returncode == 0, accepted, proc.stderr)
+
+
+class ReleaseTagContractTest(unittest.TestCase):
+    """Execute the real publish step against local Git and a structured gh fixture."""
+
+    def _publish(self, tag_commit=None, release=None, *, annotated=False,
+                 broken_remote=False, api_failure=False, malformed=False):
+        with tempfile.TemporaryDirectory(prefix="tailremote-publish-contract-") as tmp:
+            root = Path(tmp)
+            env = {"PATH": f"{root / 'bin'}:{os.environ['PATH']}",
+                   "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                   "GIT_TERMINAL_PROMPT": "0", "RELEASE_NOTES": "fixture",
+                   "GITHUB_REPOSITORY": "example/tailremote", "TMPDIR": tmp}
+
+            def git(*args, cwd=root):
+                result = subprocess.run(["git", *args], cwd=cwd, env=env,
+                                        capture_output=True, text=True, check=True)
+                return result.stdout.strip()
+
+            source = root / "source"
+            git("init", "-q", str(source))
+            commits = []
+            for marker in ("A", "B"):
+                (source / "fixture").write_text(marker)
+                git("add", "fixture", cwd=source)
+                git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                    "-c", "commit.gpgSign=false", "commit", "-qm", marker, cwd=source)
+                commits.append(git("rev-parse", "HEAD", cwd=source))
+            remote = root / "remote.git"
+            checkout = root / "checkout"
+            git("clone", "-q", "--bare", str(source), str(remote))
+            git("clone", "-q", str(remote), str(checkout))
+            tag = "v1.2.3"
+            if tag_commit is not None:
+                tag_args = ["tag", tag, commits[tag_commit]]
+                if annotated:
+                    tag_args = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                                "-c", "tag.gpgSign=false", "tag", "-a", tag, "-m", "fixture", commits[tag_commit]]
+                git("--git-dir", str(remote), *tag_args)
+            before = git("--git-dir", str(remote), "show-ref", "--tags") if tag_commit is not None else ""
+            if broken_remote:
+                git("remote", "set-url", "origin", str(root / "missing.git"), cwd=checkout)
+            (root / "bin").mkdir()
+            calls = root / "gh-calls.jsonl"
+            fixture = root / "gh-fixture.json"
+            fixture.write_text(json.dumps({"release": release, "api_failure": api_failure,
+                                           "malformed": malformed, "tag": tag}))
+            env.update({"GH_FIXTURE": str(fixture), "GH_CALLS": str(calls), "GITHUB_SHA": commits[1]})
+            _write_exe(root / "bin" / "gh", """
+                #!/usr/bin/env python3
+                import json, os, sys
+                from pathlib import Path
+                args = sys.argv[1:]
+                with open(os.environ['GH_CALLS'], 'a') as log:
+                    log.write(json.dumps(args) + '\\n')
+                fixture = json.loads(Path(os.environ['GH_FIXTURE']).read_text())
+                release = fixture['release']
+                if args[:2] == ['release', 'view']:
+                    if fixture['api_failure'] or release is None: sys.exit(1)
+                    print(json.dumps(release['draft']) if '--json' in args else 'fixture release')
+                elif args == ['api', '--paginate', '--slurp', 'repos/example/tailremote/releases']:
+                    if fixture['api_failure']: sys.exit(1)
+                    print(json.dumps({'unexpected': True} if fixture['malformed'] else
+                                     [[release] if release is not None else []]))
+                elif args[:2] not in (['release', 'create'], ['release', 'upload']):
+                    sys.exit('Unexpected gh fixture call: ' + repr(args))
+                """)
+            for dirname in ("release-artifacts", "latest-aliases"):
+                (checkout / dirname).mkdir()
+                (checkout / dirname / "fixture.zip").write_text("fixture")
+            script = _extract_step_run(RELEASE_YML.read_text(), "Create GitHub Release")
+            for key, value in {"version": "1.2.3", "tag": tag,
+                               "windows_signing": "external", "draft": "false"}.items():
+                script = script.replace("${{ needs.meta.outputs." + key + " }}", value)
+            result = subprocess.run(["bash", "-euo", "pipefail", "-c", script],
+                                    cwd=checkout, env=env, text=True, capture_output=True, check=False)
+            gh_calls = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+            after = git("--git-dir", str(remote), "show-ref", "--tags") if tag_commit is not None else ""
+            self.assertEqual(before, after, "Publishing must never move or delete tags")
+            return result, [args for args in gh_calls if args[:2] in
+                            (["release", "create"], ["release", "upload"])]
+
+    def test_existing_tag_for_other_commit_is_rejected_even_without_release(self):
+        for annotated in (False, True):
+            for release in (None, {"tag_name": "v1.2.3", "draft": True}):
+                with self.subTest(annotated=annotated, release=release):
+                    proc, mutations = self._publish(0, release, annotated=annotated)
+                    self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                    self.assertEqual(mutations, [])
+
+    def test_absent_tag_and_matching_lightweight_or_peeled_tag_can_create_draft(self):
+        for tag_commit, annotated in ((None, False), (1, False), (1, True)):
+            with self.subTest(tag_commit=tag_commit, annotated=annotated):
+                proc, mutations = self._publish(tag_commit, annotated=annotated)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(len(mutations), 1)
+                self.assertEqual(mutations[0][:2], ["release", "create"])
+                self.assertIn("--draft", mutations[0], "Unsigned external mode must remain a draft")
+
+    def test_matching_existing_draft_can_upload_but_published_release_is_immutable(self):
+        proc, mutations = self._publish(1, {"tag_name": "v1.2.3", "draft": True}, annotated=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(mutations[0][:2], ["release", "upload"])
+        proc, mutations = self._publish(1, {"tag_name": "v1.2.3", "draft": False})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(mutations, [])
+
+    def test_remote_and_release_read_errors_or_unknown_data_fail_closed(self):
+        for options in ({"broken_remote": True}, {"api_failure": True}, {"malformed": True},
+                        {"release": {"tag_name": "v1.2.3", "draft": "unknown"}}):
+            with self.subTest(options=options):
+                proc, mutations = self._publish(**options)
+                self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertEqual(mutations, [])
+
+    def test_existing_draft_without_a_verifiable_tag_cannot_replace_assets(self):
+        proc, mutations = self._publish(release={"tag_name": "v1.2.3", "draft": True})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(mutations, [])
 
 
 if __name__ == "__main__":

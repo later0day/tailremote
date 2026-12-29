@@ -374,7 +374,7 @@ int tr_cli_cmd_update(int argc, char **argv) {
         return 0;
     }
 
-    char cmd[1024];
+    char cmd[TR_UPDATE_COMMAND_CAPACITY];
     bool has_cmd = tr_update_format_command(info.latest, info.pkg_url, info.sha256, cmd, sizeof(cmd));
 
     if (check_only) {
@@ -397,7 +397,7 @@ int tr_cli_cmd_update(int argc, char **argv) {
                  "Automatic updates are not available on this distribution. Download v%s from %s",
                  info.latest,
                  info.release_url[0] ? info.release_url
-                                     : "https://github.com/LewisOrton/tailremote/releases");
+                                     : TR_UPDATE_RELEASE_BASE);
         return tr_cli_fail(msg);
     }
 

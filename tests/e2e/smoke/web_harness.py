@@ -243,6 +243,11 @@ class Diagnostics:
             if _is_extension_url(url):
                 return
             status = int(resp.get("status") or 0)
+            # Legacy LAN hosts return 404 (or an auth gate returns 401) for
+            # the optional Cloudflare capability probe. The adapter must
+            # fall back to the native API; these two responses are expected.
+            if urllib.parse.urlparse(url).path == '/api/relay/config' and status in (401, 404):
+                return
             if status >= 400:
                 with self.lock:
                     self.http_errors.append(f"HTTP {status} {url}")

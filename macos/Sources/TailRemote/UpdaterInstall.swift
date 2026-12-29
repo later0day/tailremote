@@ -1,6 +1,17 @@
 import CommonCrypto
 import Foundation
 
+private final class ForkUpdateRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var hops = 0
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        let hop = lock.withLock { hops += 1; return hops }
+        completionHandler(request.url.map { ForkUpdatePolicy.redirectAllowed($0, hop: hop) } == true ? request : nil)
+    }
+}
+
 extension AppUpdater {
 
     // MARK: - Networking & Verification
@@ -9,11 +20,18 @@ extension AppUpdater {
         completion: @escaping @MainActor (Result<UpdateManifest, Error>) -> Void
     ) {
         let config = makeSessionConfiguration()
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
         let endpoint = manifestEndpoint
+        guard ForkUpdatePolicy.manifestURLAllowed(endpoint) else {
+            completion(.failure(URLError(.unsupportedURL)))
+            return
+        }
         DispatchQueue.global(qos: .utility).async {
             config.timeoutIntervalForRequest = 10
             config.timeoutIntervalForResource = 15
-            let session = URLSession(configuration: config)
+            let session = URLSession(configuration: config, delegate: ForkUpdateRedirectDelegate(), delegateQueue: nil)
             var request = URLRequest(url: endpoint)
             request.cachePolicy = .reloadIgnoringLocalCacheData
             let task = session.dataTask(with: request) { data, response, error in
@@ -96,10 +114,13 @@ extension AppUpdater {
         }
 
         let config = makeSessionConfiguration()
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 300
         let state = ProgressState()
-        let session = URLSession(configuration: config)
+        let session = URLSession(configuration: config, delegate: ForkUpdateRedirectDelegate(), delegateQueue: nil)
         let task = session.downloadTask(with: url) { location, response, error in
             state.lock.withLock {
                 state.observation?.invalidate()
@@ -152,19 +173,34 @@ extension AppUpdater {
 
     @inline(never)
     nonisolated static func verifyAndStageUpdate(
-        zipURL: URL, expectedHex: String, installedApp: InstalledAppBundle
+        zipURL: URL, expectedHex: String, installedApp: InstalledAppBundle, approvedRelease: UpdateRelease? = nil
     ) throws -> (stageDir: URL, extractedApp: URL) {
+        let approved = try requireApprovedRelease(approvedRelease)
+        guard expectedHex.caseInsensitiveCompare(approved.sha256) == .orderedSame else {
+            throw NSError(domain: "TailRemoteUpdater", code: 4, userInfo: [
+                NSLocalizedDescriptionKey: "Archive hash is not bound to the approved fork release."
+            ])
+        }
         try verifySHA256(fileURL: zipURL, expectedHex: expectedHex)
         let stageDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("TailRemote-Update-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
         do {
-            let extractedApp = try extractAndVerifyApp(zipURL: zipURL, into: stageDir, installedApp: installedApp)
+            let extractedApp = try extractAndVerifyApp(zipURL: zipURL, into: stageDir, installedApp: installedApp, expectedVersion: approved.version)
             return (stageDir, extractedApp)
         } catch {
             try? FileManager.default.removeItem(at: stageDir)
             throw error
         }
+    }
+
+    private nonisolated static func requireApprovedRelease(_ release: UpdateRelease?) throws -> UpdateRelease {
+        guard let release, ForkUpdatePolicy.validatesRelease(release) else {
+            throw NSError(domain: "TailRemoteUpdater", code: 6, userInfo: [
+                NSLocalizedDescriptionKey: "An approved later0day/tailremote release for this Mac (2.5.3+) is required."
+            ])
+        }
+        return release
     }
 
     private nonisolated static func verifySHA256(fileURL: URL, expectedHex: String) throws {
@@ -193,7 +229,7 @@ extension AppUpdater {
     }
 
     private nonisolated static func extractAndVerifyApp(
-        zipURL: URL, into stageDir: URL, installedApp: InstalledAppBundle
+        zipURL: URL, into stageDir: URL, installedApp: InstalledAppBundle, expectedVersion: String
     ) throws -> URL {
         let unzip = Process()
         if zipURL.lastPathComponent.hasSuffix(".tar.xz") {
@@ -222,15 +258,25 @@ extension AppUpdater {
                 NSLocalizedDescriptionKey: "Update archive did not contain a valid TailRemote.app bundle."
             ])
         }
+        guard ForkUpdatePolicy.supports(expectedVersion), stagedBundle.version == expectedVersion else {
+            throw NSError(domain: "TailRemoteUpdater", code: 6, userInfo: [
+                NSLocalizedDescriptionKey: "Update archive version does not match the approved fork manifest."
+            ])
+        }
         guard SemVer.isNewer(stagedBundle.version, than: installedApp.version) else {
             throw NSError(domain: "TailRemoteUpdater", code: 6, userInfo: [
                 NSLocalizedDescriptionKey: "Update archive version \(stagedBundle.version) is not newer than installed version \(installedApp.version)."
             ])
         }
 
+        try verifyAppSignature(newApp, installedAppURL: installedApp.bundleURL)
+        return newApp
+    }
+
+    private nonisolated static func verifyAppSignature(_ appURL: URL, installedAppURL: URL) throws {
         let verify = Process()
         verify.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        verify.arguments = ["--verify", "--deep", "--strict", newApp.path]
+        verify.arguments = ["--verify", "--deep", "--strict", appURL.path]
         try verify.run()
         verify.waitUntilExit()
         guard verify.terminationStatus == 0 else {
@@ -240,15 +286,14 @@ extension AppUpdater {
         }
 
         // If the running app has a real Apple Team ID, require the downloaded update to match it.
-        if let currentTeam = codeSigningTeamID(for: installedApp.bundleURL), !currentTeam.isEmpty {
-            let nextTeam = codeSigningTeamID(for: newApp)
+        if let currentTeam = codeSigningTeamID(for: installedAppURL), !currentTeam.isEmpty {
+            let nextTeam = codeSigningTeamID(for: appURL)
             guard nextTeam == currentTeam else {
                 throw NSError(domain: "TailRemoteUpdater", code: 8, userInfo: [
                     NSLocalizedDescriptionKey: "Update signature Team ID does not match the installed app."
                 ])
             }
         }
-        return newApp
     }
 
     private nonisolated static func codeSigningTeamID(for appURL: URL) -> String? {
@@ -289,11 +334,25 @@ extension AppUpdater {
         newAppURL: URL,
         targetAppURL: URL,
         stageDir: URL,
+        approvedRelease: UpdateRelease? = nil,
         pid: Int32 = ProcessInfo.processInfo.processIdentifier,
         relaunchExecutable: String = "/usr/bin/open"
     ) throws -> Process {
+        let approved = try requireApprovedRelease(approvedRelease)
+        guard let next = InstalledAppBundle.validate(appBundleURL: newAppURL), next.version == approved.version else {
+            throw NSError(domain: "TailRemoteUpdater", code: 6, userInfo: [
+                NSLocalizedDescriptionKey: "Swap helper requires the approved fork bundle version."
+            ])
+        }
+        if let current = InstalledAppBundle.validate(appBundleURL: targetAppURL),
+           !SemVer.isNewer(next.version, than: current.version) {
+            throw NSError(domain: "TailRemoteUpdater", code: 6, userInfo: [
+                NSLocalizedDescriptionKey: "Swap helper cannot install an equal or older version."
+            ])
+        }
+        try verifyAppSignature(newAppURL, installedAppURL: targetAppURL)
         let script = """
-        PID="$1";NEW_APP="$2";TARGET_APP="$3";STAGE_DIR="$4";RELAUNCH_BIN="$5"
+        PID="$1";NEW_APP="$2";TARGET_APP="$3";STAGE_DIR="$4";RELAUNCH_BIN="$5";APPROVED_VERSION="$6"
         cleanup_stage(){
         case "$STAGE_DIR" in /*)
         base=$(/usr/bin/basename -- "$STAGE_DIR" 2>/dev/null || true)
@@ -320,6 +379,17 @@ extension AppUpdater {
         [ -f "$app/Contents/MacOS/$exec_name" ] && [ ! -L "$app/Contents/MacOS/$exec_name" ] || return 1
         return 0
         }
+        validate_update(){
+        validate_app "$1" || return 1
+        version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$1/Contents/Info.plist" 2>/dev/null) || return 1
+        [ "$version" = "$APPROVED_VERSION" ] || return 1
+        /usr/bin/codesign --verify --deep --strict "$1" >/dev/null 2>&1 || return 1
+        if [ -n "$EXPECTED_TEAM" ]; then
+        team=$(/usr/bin/codesign -dv --verbose=2 "$1" 2>&1 | /usr/bin/sed -n 's/^TeamIdentifier=//p')
+        [ "$team" = "$EXPECTED_TEAM" ] || return 1
+        fi
+        return 0
+        }
         case "$PID" in ""|*[!0-9]*)cleanup_stage;exit 1;;esac
         [ "$PID" -le 0 ] 2>/dev/null && { cleanup_stage;exit 1; }
         wait_ticks=0
@@ -328,11 +398,14 @@ extension AppUpdater {
         [ "$wait_ticks" -ge 150 ] && { cleanup_stage;exit 1; }
         /bin/sleep 0.2
         done
-        if ! validate_app "$TARGET_APP" || ! validate_app "$NEW_APP"; then cleanup_stage;exit 1; fi
+        if ! validate_app "$TARGET_APP"; then cleanup_stage;exit 1; fi
+        EXPECTED_TEAM=$(/usr/bin/codesign -dv --verbose=2 "$TARGET_APP" 2>&1 | /usr/bin/sed -n 's/^TeamIdentifier=//p')
+        [ "$EXPECTED_TEAM" = "not set" ] && EXPECTED_TEAM=""
+        if ! validate_update "$NEW_APP"; then cleanup_stage;exit 1; fi
         STAGED_NEXT="${TARGET_APP%.app}.new-$$-$(/usr/bin/uuidgen).app"
         BACKUP="${TARGET_APP}.backup-$$-$(/usr/bin/uuidgen)"
         if [ ! -e "$STAGED_NEXT" ] && [ ! -L "$STAGED_NEXT" ] && [ ! -e "$BACKUP" ] && [ ! -L "$BACKUP" ]; then
-        if /usr/bin/ditto "$NEW_APP" "$STAGED_NEXT" 2>/dev/null && validate_app "$STAGED_NEXT"; then
+        if /usr/bin/ditto "$NEW_APP" "$STAGED_NEXT" 2>/dev/null && validate_update "$STAGED_NEXT"; then
         if /bin/mv -- "$TARGET_APP" "$BACKUP" 2>/dev/null; then
         if [ ! -e "$TARGET_APP" ] && [ ! -L "$TARGET_APP" ] && /bin/mv -- "$STAGED_NEXT" "$TARGET_APP" 2>/dev/null; then
         if "$RELAUNCH_BIN" "$TARGET_APP"; then /bin/rm -rf -- "$BACKUP";cleanup_stage;exit 0; fi
@@ -351,7 +424,7 @@ extension AppUpdater {
         proc.executableURL = URL(fileURLWithPath: "/bin/sh")
         proc.arguments = [
             "-c", script, "tailremote-updater",
-            String(pid), newAppURL.path, targetAppURL.path, stageDir.path, relaunchExecutable
+            String(pid), newAppURL.path, targetAppURL.path, stageDir.path, relaunchExecutable, approved.version
         ]
         try proc.run()
         return proc

@@ -228,6 +228,16 @@ static int append_candidates_once(char *buf,
                 return -1;
             }
         }
+        for (size_t c = 0; c < params->srflx_count; c++) {
+            const tailrtc_srflx_candidate_t *s = &params->srflx[c];
+            /* RFC 8445 type preference: host (126) > server reflexive (100).
+             * Native check gating additionally gives IPv6 a bounded head start. */
+            uint32_t prio = 1694498815u - (uint32_t)(c * 256u);
+            if (append_fmt(buf, cap, pos,
+                           "a=candidate:s%zu 1 udp %u %s %u typ srflx raddr %s rport %u generation 0\r\n",
+                           c + 1, (unsigned)prio, s->ip, (unsigned)s->port,
+                           s->related_ip, (unsigned)s->related_port) != 0) return -1;
+        }
     }
     return append_fmt(buf, cap, pos, "a=end-of-candidates\r\n");
 }
@@ -237,16 +247,19 @@ int tailrtc_sdp_generate_answer(const tailrtc_sdp_answer_params_t *params,
                                 size_t out_cap)
 {
     if (!params || !params->offer || !out_buf || out_cap < 256 ||
-        params->host_ip_count == 0 || !params->host_ips[0]) {
+        (params->host_ip_count && (!params->host_ips || !params->host_ips[0])) ||
+        (params->srflx_count && !params->srflx) ||
+        (!params->host_ip_count && !params->srflx_count)) {
         return -1;
     }
 
     const tailrtc_sdp_offer_t *offer = params->offer;
-    const char *primary_ip = params->host_ips[0];
+    const char *primary_ip = params->host_ip_count ? params->host_ips[0] : params->srflx[0].ip;
     struct in6_addr primary_v6;
     const char *primary_addr_type = (inet_pton(AF_INET6, primary_ip, &primary_v6) == 1) ? "IP6" : "IP4";
     const char *setup_str = params->local_is_dtls_server ? "passive" : "active";
-    uint16_t answer_port = params->local_port ? params->local_port : 9u;
+    uint16_t answer_port = !params->host_ip_count ? params->srflx[0].port :
+        (params->local_port ? params->local_port : 9u);
     int use_rtx = (offer->rtx_pt > 0 && params->rtx_ssrc != 0);
     int audio_is_inactive_offer = 0;
     if (offer->audio_mline_idx >= 0 && (size_t)offer->audio_mline_idx < offer->msection_count) {

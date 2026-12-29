@@ -72,6 +72,7 @@ set(TAILRTC_SOURCES
     src/sdp.c
     src/sdp_answer.c
     src/ice_stun.c
+    src/stun_gather.c
     src/srtp_wrap.c
     src/rtp_rtcp.c
     src/bwe.c
@@ -148,7 +149,7 @@ endif()
 
 if(TAILRTC_BUILD_TESTS)
     enable_testing()
-    foreach(t test_sdp test_stun test_rtp_packetizer test_dtls_srtp test_bwe test_sctp test_session test_session_dualstack)
+    foreach(t test_sdp test_stun test_stun_gather test_rtp_packetizer test_dtls_srtp test_bwe test_sctp test_session test_session_dualstack)
         add_executable(${t} tests/${t}.c)
         if(t STREQUAL "test_rtp_packetizer")
             target_sources(${t} PRIVATE tests/media_clock.c)
@@ -174,4 +175,9 @@ if(TAILRTC_BUILD_TESTS)
         target_link_libraries(${t} PRIVATE tailrtc)
         add_test(NAME ${t} COMMAND ${t})
     endforeach()
+    if(APPLE)
+        add_executable(test_ipv6_address_flags ../tests/macos/ipv6_address_flags_test.c)
+        target_compile_options(test_ipv6_address_flags PRIVATE -Wall -Wextra -Werror)
+        add_test(NAME test_ipv6_address_flags COMMAND test_ipv6_address_flags)
+    endif()
 endif()

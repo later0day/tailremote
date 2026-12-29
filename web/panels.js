@@ -1,4 +1,5 @@
 import { api } from './api.js';
+import { cloudMode, relayLogin } from './cloud.js';
 import { displayModeControls, getDisplayModeVersion, resolveOfferMaxSize, viewerMatchTarget, windowsDisplayModes } from './display-mode.js';
 import { localizeError, onLanguageChange, t } from './i18n.js';
 import { el, formatNetworkPath, renderStreamPanel, segmentedField } from './panel-stream.js';
@@ -533,10 +534,29 @@ export function initConnectionAuth({ showConnection, getHost, load }) {
     attributes: true, attributeFilter: ['hidden'], subtree: true,
   });
   const authCells = [...authForm.querySelectorAll('.authCode input')];
+  const cloudPassword = $('cloudPassword');
+  const cloudLogin = $('cloudLogin');
+  let cloudAuth = false;
+  cloudMode().then((cloud) => {
+    cloudAuth = Boolean(cloud);
+    authForm.querySelector('.authCode').hidden = cloudAuth;
+    authCells.forEach(cell => { cell.disabled = cloudAuth; });
+    cloudPassword.hidden = !cloudAuth;
+    cloudPassword.disabled = !cloudAuth;
+    cloudPassword.required = cloudAuth;
+    cloudLogin.hidden = !cloudAuth;
+    if (cloudAuth && !authForm.hidden) {
+      $('connectionTitle').textContent = t('cloud.authPrompt');
+      cloudPassword.focus();
+    }
+  });
   let authPending = false;
   let authComposing = false;
   let legacyToken = '';
-  const authReady = () => authForm.classList.toggle('pending', authPending);
+  const authReady = () => {
+    authForm.classList.toggle('pending', authPending);
+    cloudLogin.disabled = authPending;
+  };
   const canSubmitAuth = () => !authPending && (Boolean(legacyToken) || authCells.every(cell => cell.value));
   const editAuth = () => {
     legacyToken = '';
@@ -584,7 +604,7 @@ export function initConnectionAuth({ showConnection, getHost, load }) {
     };
   });
   const showAuth = (invalid = false) => {
-    showConnection(t('conn.authPlaceholder'));
+    showConnection(t(cloudAuth ? 'cloud.authPrompt' : 'conn.authPlaceholder'));
     authForm.reset();
     legacyToken = '';
     authForm.hidden = false;
@@ -593,26 +613,37 @@ export function initConnectionAuth({ showConnection, getHost, load }) {
     authForm.classList.toggle('invalid', Boolean(invalid));
     for (const cell of authCells) cell.setAttribute('aria-invalid', String(Boolean(invalid)));
     authReady();
-    setTimeout(() => authCells[0].focus(), 0);
+    setTimeout(() => (cloudAuth ? cloudPassword : authCells[0]).focus(), 0);
   };
   onLanguageChange(() => {
-    if (!authForm.hidden) $('connectionTitle').textContent = t('conn.authPlaceholder');
+    if (!authForm.hidden) $('connectionTitle').textContent = t(cloudAuth ? 'cloud.authPrompt' : 'conn.authPlaceholder');
     if (!$('unlockForm').hidden) $('connectionTitle').textContent = t('unlock.title');
   });
   authForm.onsubmit = async (event) => {
     event.preventDefault();
-    if (authPending || (!legacyToken && !authCells.every(cell => cell.value))) return;
-    const token = legacyToken || authCells.map(cell => cell.value).join('');
+    if (authPending || (cloudAuth ? !/^[0-9a-f]{64}$/.test(cloudPassword.value) : (!legacyToken && !authCells.every(cell => cell.value)))) return;
+    const token = cloudAuth ? cloudPassword.value : (legacyToken || authCells.map(cell => cell.value).join(''));
+    cloudPassword.value = '';
     authPending = true;
     authReady();
     try {
-      await api('/api/auth', 'POST', { token });
+      // Cloudflare Direct mode authenticates against the relay Worker with
+      // the viewer access key; LAN/Tailscale mode keeps /api/auth.
+      if (cloudAuth) {
+        await relayLogin(token);
+      } else {
+        await api('/api/auth', 'POST', { token });
+      }
       authForm.reset();
       legacyToken = '';
       showConnection(t('conn.connecting'));
       await load();
-    } catch {
+    } catch (error) {
       showAuth(true);
+      if (cloudAuth) {
+        $('authError').textContent = t(error.status === 429 ? 'cloud.rateLimited' : 'cloud.incorrectKey');
+        $('authError').hidden = false;
+      }
     } finally {
       authPending = false;
       authReady();

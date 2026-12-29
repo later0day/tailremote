@@ -1,5 +1,6 @@
 #include "Updater.h"
 #include "UpdaterInternal.h"
+#include "UpdateChannel.h"
 #include "Firewall.h"
 #include "HttpClient.h"
 #include "I18n.h"
@@ -20,8 +21,7 @@ namespace {
 
 bool httpDownloadToFile(const std::wstring& url, const std::wstring& dest, std::string& error,
                         const std::function<void(uint64_t, uint64_t)>& onProgress = nullptr) {
-    return tv::http::downloadFile(url, dest, error, L"TailRemote-Updater/1.0",
-                                  512ULL * 1024ULL * 1024ULL, 10000, 15000, onProgress);
+    return detail::downloadForkAsset(url, dest, error, onProgress);
 }
 
 std::wstring trimWide(std::wstring_view s) {
@@ -446,8 +446,13 @@ ApplyResult downloadAndApplyUpdate(const UpdateInfo& info,
                                    const std::function<void(ApplyStage)>& onStage,
                                    const std::function<void(double)>& onProgress) {
     ApplyResult res;
-    if (info.urls.empty() || !detail::isValidSha256Hex(info.sha256)) {
+    if (!channel::package(channel::repository, channel::name, info.version, info.urls, info.sha256, info.isSetup)) {
         res.error = "Invalid update metadata";
+        return res;
+    }
+    // UpdateInfo may be stale: read the running executable again at apply time.
+    if (!isNewerVersion(info.version, currentVersion())) {
+        res.error = "Update is not newer than the installed version";
         return res;
     }
 

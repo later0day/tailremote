@@ -97,37 +97,32 @@ static void test_unsupported_manifest_and_commands(void) {
         NULL, "", "linux-rpm-x86_64", "linux-apk-x86_64", "linux-arch-aarch64", "linux-unknown"
     };
     const char *manifest =
-        "{"
-        "  \"version\": \"2.5.0\","
-        "  \"notes\": \"Release notes preserved\","
-        "  \"releaseUrl\": \"https://github.com/LewisOrton/tailremote/releases/tag/v2.5.0\","
-        "  \"platforms\": {"
-        "    \"linux-arch-x86_64\": {\"version\": \"2.5.0\", \"urls\": [\"https://dl.tailremote.com/releases/v2.5.0/tailremote-2.5.0-1-x86_64.pkg.tar.zst\"], \"sha256\": \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},"
-        "    \"linux-rpm-x86_64\": {\"version\": \"2.5.9\", \"urls\": [\"https://dl.tailremote.com/releases/v2.5.9/tailremote.rpm\"], \"sha256\": \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}"
-        "  }"
-        "}";
+        "{\"repository\":\"later0day/tailremote\",\"channel\":\"fork\",\"version\":\"2.5.3\",\"notes\":\"Release notes preserved\",\"releaseUrl\":\"https://github.com/later0day/tailremote/releases/tag/v2.5.3\",\"platforms\":{\"linux-arch-x86_64\":{\"version\":\"2.5.3\",\"urls\":[\"https://github.com/later0day/tailremote/releases/download/v2.5.3/tailremote-2.5.3-1-x86_64.pkg.tar.zst\"],\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"linux-rpm-x86_64\":{\"version\":\"2.5.3\",\"urls\":[\"https://github.com/later0day/tailremote/releases/download/v2.5.3/tailremote.rpm\"],\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}}}";
     const char *trusted_arch_url =
-        "https://github.com/LewisOrton/tailremote/releases/download/v2.5.0/tailremote-2.5.0-1-x86_64.pkg.tar.zst";
+        "https://github.com/later0day/tailremote/releases/download/v2.5.3/tailremote-2.5.3-1-x86_64.pkg.tar.zst";
     const char *good_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /* A supported platform must first accept this fixture, so the negative
+     * cases below cannot pass merely because identity/hash/version is bad. */
+    tr_update_info_t supported;
+    PCHECK(tr_update_parse_manifest_for_platform(manifest, strlen(manifest), "2.4.0",
+                                                 "linux-arch-x86_64", &supported));
+    PCHECK(supported.available && strcmp(supported.pkg_url, trusted_arch_url) == 0);
 
     for (size_t i = 0; i < sizeof(k_unsupported) / sizeof(k_unsupported[0]); ++i) {
         tr_update_info_t info;
-        PCHECK(tr_update_parse_manifest_for_platform(manifest, strlen(manifest), "2.4.0",
+        PCHECK(!tr_update_parse_manifest_for_platform(manifest, strlen(manifest), "2.4.0",
                                                      k_unsupported[i], &info));
-        PCHECK(info.available == true);
-        PCHECK(strcmp(info.latest, "2.5.0") == 0);
-        PCHECK(strcmp(info.notes, "Release notes preserved") == 0);
-        PCHECK(strcmp(info.release_url,
-                      "https://github.com/LewisOrton/tailremote/releases/tag/v2.5.0") == 0);
+        PCHECK(info.available == false);
         PCHECK(info.pkg_url[0] == '\0');
         PCHECK(info.sha256[0] == '\0');
 
-        char cmd[1024];
+        char cmd[TR_UPDATE_COMMAND_CAPACITY];
         memset(cmd, 'X', sizeof(cmd));
-        PCHECK(!tr_update_format_command_for_platform("2.5.0", NULL, NULL,
+        PCHECK(!tr_update_format_command_for_platform("2.5.3", NULL, NULL,
                                                       k_unsupported[i], cmd, sizeof(cmd)));
         PCHECK(cmd[0] == '\0');
-        PCHECK(!tr_update_format_command_for_platform("2.5.0", trusted_arch_url, good_sha,
+        PCHECK(!tr_update_format_command_for_platform("2.5.3", trusted_arch_url, good_sha,
                                                       k_unsupported[i], cmd, sizeof(cmd)));
         PCHECK(cmd[0] == '\0');
     }
@@ -148,11 +143,11 @@ static void test_unsupported_terminal_launch_refused(void) {
     PCHECK(setenv("PATH", tmpdir, 1) == 0);
 
     const char *trusted_url =
-        "https://github.com/LewisOrton/tailremote/releases/download/v2.5.0/tailremote-2.5.0-1-x86_64.pkg.tar.zst";
-    PCHECK(!tr_update_launch_terminal_for_platform("2.5.0", trusted_url, NULL, NULL));
-    PCHECK(!tr_update_launch_terminal_for_platform("2.5.0", trusted_url, NULL, ""));
-    PCHECK(!tr_update_launch_terminal_for_platform("2.5.0", trusted_url, NULL, "linux-rpm-x86_64"));
-    PCHECK(!tr_update_launch_terminal_for_platform("2.5.0", trusted_url, NULL, "linux-apk-x86_64"));
+        "https://github.com/later0day/tailremote/releases/download/v2.5.3/tailremote-2.5.3-1-x86_64.pkg.tar.zst";
+    PCHECK(!tr_update_launch_terminal_for_platform("2.5.3", trusted_url, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", NULL));
+    PCHECK(!tr_update_launch_terminal_for_platform("2.5.3", trusted_url, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", ""));
+    PCHECK(!tr_update_launch_terminal_for_platform("2.5.3", trusted_url, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "linux-rpm-x86_64"));
+    PCHECK(!tr_update_launch_terminal_for_platform("2.5.3", trusted_url, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "linux-apk-x86_64"));
     PCHECK(access(marker_path, F_OK) != 0);
 
     if (saved_path) {
@@ -183,12 +178,12 @@ static void test_terminal_launch_fallthrough(void) {
     char *saved_path = orig_path ? strdup(orig_path) : NULL;
     PCHECK(setenv("PATH", tmpdir, 1) == 0);
 
-    PCHECK(!tr_update_launch_terminal_for_platform("2.2.0", NULL, NULL, "linux-arch-x86_64"));
+    PCHECK(!tr_update_launch_terminal_for_platform("9.9.9", "https://github.com/later0day/tailremote/releases/download/v9.9.9/tailremote-9.9.9-1-x86_64.pkg.tar.zst", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "linux-arch-x86_64"));
 
     char foot_script[384];
     snprintf(foot_script, sizeof(foot_script), "#!/bin/sh\n: > '%s'\nexit 0\n", marker_path);
     write_file_mode(foot_path, foot_script, 0755);
-    PCHECK(tr_update_launch_terminal_for_platform("2.2.0", NULL, NULL, "linux-arch-x86_64"));
+    PCHECK(tr_update_launch_terminal_for_platform("9.9.9", "https://github.com/later0day/tailremote/releases/download/v9.9.9/tailremote-9.9.9-1-x86_64.pkg.tar.zst", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "linux-arch-x86_64"));
     bool launched = false;
     struct timespec nap = { 0, 10 * 1000 * 1000L };
     for (int i = 0; i < 100; ++i) {

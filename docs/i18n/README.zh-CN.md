@@ -1,3 +1,5 @@
+> **这是 [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote) 的社区分支 [later0day/tailremote](https://github.com/later0day/tailremote)。** 当前功能请使用[源码构建](#源码构建)。合格的 **2.5.3+** fork 包尚未发布，历史 v2.5.2 早于当前修复；fork 构建未签名或使用 ad-hoc 签名。[更新渠道说明](../UPDATING-FORK.md)。
+
 <div align="center">
 
 <br />
@@ -6,11 +8,13 @@
 
 # TailRemote
 
-**最快的远程桌面。0.5 MB 原生被控端（macOS · Windows · Linux），支持 Tailscale 与局域网直连。**
+**macOS、Windows 与 Linux Wayland 原生远程桌面被控端，用浏览器即可控制。**
 
-**[原生客户端：iPad、Android、桌面端与 Steam Deck（经由 Steam）· 报名 TestFlight →](https://tailremote.com/zh/apps)**
+[本分支 CI](https://github.com/later0day/tailremote/actions/workflows/ci-checks.yml) · [快速开始](#快速开始) · [连接方式](#选择连接方式) · [本仓库更新渠道](../UPDATING-FORK.md)
 
-**[官网](https://tailremote.com/zh)** &nbsp;·&nbsp; **[文档](https://tailremote.com/zh/docs)** &nbsp;·&nbsp; **[对比 UU 远程](https://tailremote.com/zh/compare/uu-remote)** &nbsp;·&nbsp; **[实测第一](https://tailremote.com/blog/fastest-remote-desktop-benchmark)** &nbsp;·&nbsp; **[Mac 评测](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)** &nbsp;·&nbsp; **[赞助](https://buymeacoffee.com/lewisorton)**
+**[上游原生客户端：iPad、Android、桌面端与 Steam Deck（经由 Steam）· 报名 TestFlight →](https://tailremote.com/zh/apps)**
+
+**[上游官网](https://tailremote.com/zh)** &nbsp;·&nbsp; **[上游文档](https://tailremote.com/zh/docs)** &nbsp;·&nbsp; **[对比 UU 远程](https://tailremote.com/zh/compare/uu-remote)** &nbsp;·&nbsp; **[上游评测](https://tailremote.com/blog/fastest-remote-desktop-benchmark)** &nbsp;·&nbsp; **[Mac 评测](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)** &nbsp;·&nbsp; **[赞助](https://buymeacoffee.com/lewisorton)**
 
 <sub>
 <a href="../../README.md">English</a> ·
@@ -24,49 +28,142 @@
 <a href="README.pt.md">Português</a>
 </sub>
 
-<br /><br />
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/hero-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="../assets/hero-light.svg" />
-  <img src="../assets/hero-dark.svg" width="900" alt="TailRemote: 小于 0.5 MB 的 macOS、Windows 与 Linux (Wayland) 原生被控端，通过 P2P WebRTC 向任意浏览器串流 120fps 硬件 HEVC" />
-</picture>
-
 </div>
 
-<br />
+## TailRemote 能做什么
 
-> 现代浏览器早已原生支持 WebRTC 硬件 HEVC 解码，你的设备之间也早已有了加密的 WireGuard 隧道。但远程桌面软件依然要求你安装上百 MB 的 Electron 客户端、注册云端账号、经过第三方中转服务器。
->
-> **TailRemote 就是那块缺失的 0.5 MB 原生被控端。** 在 macOS、Windows 或 Linux (Wayland) 上安装后，用任意电脑、iPad 或手机浏览器打开链接或扫码即可直连，最高 120fps，端到端 P2P。
+在需要控制的电脑安装原生被控端，在另一台电脑、平板或手机的浏览器打开连接地址，无需安装 TailRemote 控制端。可以选择 Tailscale、已有局域网/VPN，或本分支新增的可选 Cloudflare Direct。
 
-<br />
+- **画面与声音**：硬件 HEVC/H.264 视频、系统音频、显示器选择与画质调节，取决于主机硬件和浏览器解码能力。
+- **桌面操作**：键盘、鼠标、触控，双向剪贴板，以及通过 WebRTC 数据通道拖放传输文件。
+- **显示与自动化**：虚拟显示器、分辨率匹配、多显示器支持、CLI，以及可选的远程解锁辅助服务。
+
+具体能力因系统、浏览器、权限和连接模式而异，见 [Windows 被控端说明](../../windows/README.md)、[Linux Wayland 支持矩阵](../../linux/README.md#support-matrix)与 [Cloudflare API 范围](../CLOUDFLARE-DIRECT.md)。下文上游官网、客户端、对比与评测作为参考保留，不代表本分支重新实测。
+
+## 选择连接方式
+
+| 方式 | 适用网络 | 原生被控端 | 浏览器控制端前提 | 设置入口 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Tailscale** | 私有 tailnet，可跨网络 | macOS / Windows / Linux Wayland | 已接入同一授权 tailnet，使用主机 HTTPS 地址 | 主机 **Tailscale** 模式 + Tailscale HTTPS 证书 |
+| **局域网 / VPN** | 可信局域网或已有私有 VPN/组网 | macOS / Windows / Linux Wayland | 能访问主机所在网络，持有带认证的分享链接 | 主机 **LAN / VPN** 模式或 `tailremote direct on` |
+| **Cloudflare Direct** · 可选 | 公网 HTTPS 信令 + 双方可达的 P2P UDP | **仅 macOS** | 浏览器和 viewer 密钥，无需 Tailscale 客户端 | 部署自己的 Worker，再配置 Mac **Cloudflare** 模式 |
+
+Windows、Linux 可以作为 Cloudflare 的**浏览器控制端**，不代表其原生被控端已实现 Cloudflare 接入。“连接方式”和“更新渠道”独立；软件更新固定使用本仓库的 `fork` 渠道。
 
 ## 快速开始
 
-让你的 Agent 自动安装：
+### 源码构建
 
-```text
-请阅读 https://tailremote.com/SKILL.zh.md 并在这台电脑上安装 TailRemote
+当前功能位于 `feature/cloudflare-ipv6-direct`。本次没有发布合格的 2.5.3+ fork 安装包，不要用历史 v2.5.2 或官方上游包替代本分支源码。
+
+```sh
+git clone --branch feature/cloudflare-ipv6-direct --single-branch https://github.com/later0day/tailremote.git
+cd tailremote
+# macOS Apple Silicon：需要 Xcode/Swift、CMake 和 Ninja
+./tailrtc/scripts/build_mbedtls_min.sh
+./macos/build.sh --release
 ```
 
-或者，如果你更习惯传统方式：
+Mac App 位于 `macos/.build/TailRemote.app`，其中的可执行文件也提供 CLI。未安装 CLI 时，以下 `tailremote` 请替换为对应构建的可执行文件。替换已有 App 时保持原签名身份。其他平台按各自文档构建：
 
-| 平台 | 系统要求 | 直接下载 |
+| 被控端 | 要求与构建说明 | 本仓库安装包 |
 | :--- | :--- | :--- |
-| **macOS** | macOS 13.0+ (Apple Silicon) | [TailRemote-arm64.dmg](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-arm64.dmg) (0.51 MB) · [R2 镜像](https://dl.tailremote.com/releases/latest/TailRemote-arm64.dmg) |
-| **Windows** | Windows 10 / 11 (x64) | [TailRemote-windows-x64-setup.exe](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64-setup.exe) (0.53 MB) · [便携版 .zip](https://github.com/LewisOrton/tailremote/releases/latest/download/TailRemote-windows-x64.zip) · [R2 镜像](https://dl.tailremote.com/releases/latest/TailRemote-windows-x64-setup.exe) |
-| **Linux** | Wayland · Arch (x86_64) · Ubuntu / Debian (amd64 / arm64) | [Arch `.pkg.tar.zst` & Ubuntu/Debian `.deb`](https://github.com/LewisOrton/tailremote/releases/latest) (~0.33 MB) · [支持矩阵](../../linux/README.md) |
+| **macOS** | Apple Silicon、macOS 13+ · [源码说明](../DEVELOPMENT.md#macos) | [DMG / ZIP](https://github.com/later0day/tailremote/releases) · 未签名 / ad-hoc |
+| **Windows** | Windows 10 / 11 x64 · [构建说明](../../windows/README.md#command-line-build) | [安装程序 / 便携 ZIP](https://github.com/later0day/tailremote/releases) · 未签名 |
+| **Linux** | Wayland · [构建与桌面支持](../../linux/README.md) | [Arch / Debian 包](https://github.com/later0day/tailremote/releases) |
 
-1. **安装被控端**：macOS 将 **TailRemote.app** 拖入 `/Applications` 并授予**屏幕录制**与**辅助功能**权限；Windows 运行单文件安装程序（详见 [windows/README.md](../../windows/README.md)）；Linux (Wayland) 安装 `.pkg.tar.zst` 或 `.deb` 包并启用 `tailremote-host.service`（完整支持矩阵见 [linux/README.md](../../linux/README.md)）。
-2. **开启 HTTPS 证书**：在 [Tailscale 控制台](https://login.tailscale.com/admin/dns) 开启 HTTPS 证书；或切换为**局域网 / VPN** 模式，兼容本地局域网、Headscale、NetBird、ZeroTier 或自建 WireGuard。
-3. **打开即连**：在任意浏览器访问 `https://<你的主机名>.ts.net:7443`，或直接扫描 TailRemote 窗口中的二维码；无需安装 TailRemote 控制端（Tailscale 模式需控制设备已接入 tailnet，局域网 / VPN 模式直接打开）。
+### 启动被控端与授予权限
 
-> **严格的 Tailscale 权限 / 防火墙：** Web 界面使用 `tcp:7443`，WebRTC 媒体使用临时点对点 UDP（`udp:*`）。请同时放行控制端到被控端的这两个通道，避免 ICE 卡在 `checking`。
+1. 在要控制的电脑启动构建的 App。Mac：`open macos/.build/TailRemote.app`；Windows：在已登录桌面运行构建的 `TailRemote.exe`；Linux 按[主机/用户服务说明](../../linux/README.md)启动。
+2. macOS 按系统提示为同一个 App 授予**屏幕与系统音频录制**、**辅助功能**权限。Linux GNOME/KDE 可能需要本人批准 portal；Windows 采集和声音能力取决于显卡驱动与系统媒体组件。保持被控端运行。
+3. 选择下面一种连接方式，在浏览器打开其地址，完成认证后选择显示器并连接。剪贴板 API 可能要求 HTTPS、浏览器权限和用户手势；普通 HTTP 局域网页面不属于安全上下文。
+
+### Tailscale：通过私有 tailnet 连接
+
+1. 在主机安装并登录 Tailscale，让控制设备加入同一授权 tailnet。
+2. 在 [Tailscale 控制台](https://login.tailscale.com/admin/dns)开启 **HTTPS Certificates**，在主机选择 **Tailscale** 模式。
+3. 打开 TailRemote 显示的 HTTPS 地址或二维码，通常为 `https://<your-machine>.ts.net:7443`。访问边界由 tailnet 身份与访问规则提供，请只授权预期控制设备。
+
+网页使用 TCP **7443**，WebRTC 使用临时 P2P UDP 端口。严格的 tailnet 规则/防火墙需允许授权控制端访问这两条路径；页面能打开不代表媒体已通。
+
+### 局域网 / VPN：使用已有网络直连
+
+1. 让主机与控制设备位于同一可信局域网，或通过 Headscale、NetBird、ZeroTier、WireGuard 等私有网络互通。
+2. 在主机窗口选择 **LAN / VPN**，或启用现有 Direct Network 监听：
+
+   ```sh
+   tailremote direct on
+   # 可选指定端口：tailremote direct on --port 7444
+   ```
+
+3. 打开主机界面提供的分享链接/二维码。默认是 **HTTP 7444**，需要访问码/token；分享链接包含认证信息，只能私下交付，不要放在截图或公开日志。HTTP 不加密网页和认证信息，应限于可信局域网或加密私有 VPN，不应开放到公网。HTTP 上部分剪贴板功能受浏览器限制，可按界面提示使用手动复制/粘贴。
+4. `tailremote direct off` 关闭监听，`tailremote direct rotate-token` 更换分享凭据。不要关闭认证或把此 HTTP 端口转发到公网。主机与控制端还需要可达的 WebRTC UDP 路径。
+
+### Cloudflare Direct：可选 Mac → 浏览器
+
+被控端**仅限 macOS**，Windows、Linux、Mac 和手机浏览器均可作为控制端。默认关闭，无需 Tailscale 或常驻 `cloudflared`。
+
+1. 按[部署指南](../CLOUDFLARE-DEPLOYMENT.md)使用锁定的 Wrangler/Bun 和正常 Cloudflare OAuth 部署自己的 Worker、SQLite Durable Object 与 web assets。安全配置不同的 `HOST_SECRET`、`VIEWER_SECRET`，不要放入 URL、命令参数、日志或仓库。
+2. 在 Mac 隐藏提示中输入 host 密钥，或通过安全 stdin 提供：
+
+   ```sh
+   tailremote cloudflare on --worker https://your-worker.your-subdomain.workers.dev
+   tailremote cloudflare status
+   ```
+
+   保持具备上述权限的 Mac App 运行，**Cloudflare** 页签显示信令状态和公开网页入口。它不会隐式开启 LAN，已有显式 LAN 设置保留；若只使用 Cloudflare，可用 `tailremote direct off` 关闭已开启的 LAN 监听。
+3. 在浏览器打开自己的 Worker HTTPS 地址，在登录表单输入 `VIEWER_SECRET` 后连接。host 重连使登录失效时，重新登录并新建连接。viewer 注销撤销其 cloud 会话；Mac 上 `tailremote cloudflare off` 停止云接入。
+
+Mac 出站 **WSS 只用于鉴权、有限 API 和 SDP 信令**，画面、系统音频和输入走 **UDP WebRTC P2P**，无 TURN/SFU/媒体 WebSocket 中继。IPv6 有界偏好，IPv4 在**同一媒体 UDP socket** 收集真实 STUN 映射；最终由浏览器 nomination，不保证 IPv6 必胜或所有 NAT/UDP 网络可通。IPv6 网站 0 分不等于 IPv4 WebRTC 不可用；HTTP/HTTPS 代理能转发信令，也不代表它承载媒体或证明异网直连。
+
+Cloudflare 只开放[协议中的有限 API](../CLOUDFLARE-DIRECT.md)，不公开原生管理、更新、唤醒或 HTTP 剪贴板接口。具体操作以主机公布的能力为准，不应假设所有原生管理功能都能通过此模式使用。
+
+<div align="center">
+
+<table>
+<tr><th>Mac 被控端 · Cloudflare 页签</th><th>浏览器 · 访问密钥登录</th></tr>
+<tr>
+<td><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../assets/cloudflare-preview/cloudflare-mac-zh-Hans-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="../assets/cloudflare-preview/cloudflare-mac-zh-Hans-light.png" />
+  <img src="../assets/cloudflare-preview/cloudflare-mac-zh-Hans-dark.png" width="440" alt="当前原生 Cloudflare 页签预览，使用示例 Mac 和占位 Worker 地址" title="当前原生 Cloudflare 页签预览，使用示例 Mac 和占位 Worker 地址" />
+</picture></td>
+<td><img src="../assets/cloudflare-preview/cloudflare-viewer-zh-Hans.png" width="440" alt="当前 Cloudflare 浏览器登录界面预览，访问密钥框为空" title="当前 Cloudflare 浏览器登录界面预览，访问密钥框为空" /></td>
+</tr>
+</table>
+<sub>界面来自本分支代码，使用示例数据与空密钥。原生预览包含已修正的 IPv4 回退提示；这些图片不是正在进行的真实媒体会话截图。</sub>
+
+<p><img src="../assets/cloudflare-preview/cloudflare-steps.gif" width="900" alt="Mac 被控端与浏览器的 Cloudflare Direct 步骤示例：Cloudflare 页签、示例 Worker 地址及空密码登录表单" title="示例：Mac Cloudflare 页签、复制示例 Worker 入口、浏览器登录表单" /></p>
+<sub>步骤界面示例（中英字幕）：Mac Cloudflare 页签 → 复制示例 Worker 地址 → 浏览器登录表单。密钥留空，connected 仅为示例状态，不代表实网连接或媒体成功。</sub>
+
+
+</div>
+
+**Cloudflare 控制路径：** Worker 提供网页与鉴权/信令，媒体不经 Worker 中转。
+
+```mermaid
+flowchart LR
+    Mac["Mac 被控端"]
+    Relay["Cloudflare Worker + SQLite DO"]
+    Browser["浏览器控制端"]
+    Mac -->|出站 WSS：鉴权、状态、有限 API、SDP| Relay
+    Browser <-->|HTTPS：网页、登录、有限 API、SDP| Relay
+    Mac <-->|UDP WebRTC 直连：画面、声音、输入| Browser
+```
+
+**远程解锁**是可选的辅助服务。macOS 使用正常 SMAppService 批准流程，需要匹配的 App/helper；当前生产验收未启用，helper ACK fixture 不代表真实 root helper 已安装验证。[权限与恢复说明](../CLOUDFLARE-DEPLOYMENT.md#mac-app-and-browser)。
+
+### 本仓库更新渠道
+
+更新检查、发行说明与下载固定 **later0day/tailremote**、**fork** 渠道，校验版本、包名、SHA-256，并保留原签名与回滚保护，无官方仓库/CDN fallback。合格版本须 **2.5.3+** 且新于已安装版本；开发 App 仍可能显示 **2.0.0**。历史 v2.5.2 不是合格更新；新发行版发布前请使用源码构建。[更新政策](../UPDATING-FORK.md)。
+
+[验证记录](../CLOUDFLARE-DIRECT-VALIDATION.md#current-source-baseline)区分本地测试、原生平台与外部客户端媒体验收；不宣称异网 Windows 画面/声音/键鼠或真实 root helper 已通过。Linux 终端 fallback 的历史失败继续保留。
 
 <br />
 
 ## 对比
+
+下表保留上游对比，原“临时远程支持”一项描述上游模式；本分支另有上方可选、自行部署且仅 Mac 被控端支持的 Cloudflare 路径。包体积和性能数字为上游测量。
 
 <div align="center">
 <picture>
@@ -100,13 +197,15 @@
 
 ## 技术架构
 
+三种连接方式共用原生被控端的系统采集/输入 API、可用的硬件 HEVC/H.264 编码，以及内置 **TailRTC** 的 WebRTC 视频、音频和数据通道。浏览器解码画面，通过 peer connection 回传操作。
+
+- **Tailscale**：浏览器通过授权 tailnet 访问主机 HTTPS 信令/API，媒体走该网络的 peer 路径。
+- **局域网 / VPN**：浏览器直接访问主机带认证的 HTTP Direct Network 接口，媒体走可达的 LAN/VPN 路径。
+- **Cloudflare Direct（Mac）**：网页/控制面经 Worker/DO 和主机出站 WSS，见上方对应小节；媒体仍为 UDP 直连，不加 TURN/SFU/媒体中继。
+
+下方原生技术栈和性能图作为**上游参考**保留，不是本分支或本次 Cloudflare 部署的实测结果。
+
 <div align="center">
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="../assets/arch-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="../assets/arch-light.svg" />
-  <img src="../assets/arch-dark.svg" width="900" alt="TailRemote 零中转 P2P 架构：任意浏览器通过 Tailscale WireGuard 或局域网以 WebRTC DTLS/SRTP 直连 macOS、Windows 或 Linux 被控端，无需云端中转服务器" />
-</picture>
-<br /><br />
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/stack-dark.svg" />
   <source media="(prefers-color-scheme: light)" srcset="../assets/stack-light.svg" />
@@ -160,7 +259,9 @@ Apple 公证（`macos/release.sh`）、基准测试与端到端测试指南见 *
 
 <br />
 
-## 理念
+## 上游理念
+
+以下为上游维护政策；本分支问题请提交到 [later0day/tailremote](https://github.com/later0day/tailremote/issues)。
 
 TailRemote 是一个**独立维护的开源项目**（开放源码，不接受外部贡献），代码库由作者严格把控与维护，因此不需要也不接受外部 Pull Request 以及代码补丁或实现建议（外部 PR 会自动关闭）。真正有帮助的参与方式是提交 [Issue](https://github.com/LewisOrton/tailremote/issues)，提供清晰的 Bug 报告与复现步骤、测试用例、真实环境诊断信息（如 `tailremote status`）或功能与设计方向建议。
 

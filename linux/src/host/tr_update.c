@@ -3,6 +3,7 @@
 #include "tr_proc.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -83,7 +84,7 @@ static bool parse_semver_strict(const char *raw, tr_semver_t *out,
         int val = 0;
         while (i < core_end && raw[i] != '.') {
             if (raw[i] < '0' || raw[i] > '9') return false;
-            if (val > 999999) return false;
+            if (val > (INT_MAX - (raw[i] - '0')) / 10) return false;
             val = val * 10 + (raw[i] - '0');
             i++;
         }
@@ -213,10 +214,55 @@ static bool normalize_sha256_hex(const char *raw, char out[65]) {
     return true;
 }
 
-static bool is_trusted_pkg_url(const char *url) {
-    if (!tr_update_is_safe_url(url)) return false;
-    return strncmp(url, "https://github.com/LewisOrton/tailremote/releases/download/", 59) == 0 ||
-           strncmp(url, "https://dl.tailremote.com/releases/", 35) == 0;
+static bool eligible_version(const char *version) {
+    tr_semver_t parsed;
+    char normalized[64];
+    if (!version || !parse_semver_strict(version, &parsed, normalized, sizeof(normalized)) ||
+        parsed.count != 3 || parsed.prerelease[0]) return false;
+    snprintf(normalized, sizeof(normalized), "%d.%d.%d", parsed.parts[0], parsed.parts[1], parsed.parts[2]);
+    return strcmp(version, normalized) == 0 &&
+        (strcmp(version, TR_UPDATE_MINIMUM_VERSION) == 0 || tr_update_semver_is_newer(version, TR_UPDATE_MINIMUM_VERSION));
+}
+
+bool tr_update_manifest_url_allowed(const char *url) {
+    if (!url) return false;
+    if (strcmp(url, TR_UPDATE_DEFAULT_URL) == 0) return true;
+    const char *prefix = TR_UPDATE_RELEASE_BASE "/download/v";
+    size_t n = strlen(prefix);
+    if (strncmp(url, prefix, n) != 0) return false;
+    const char *slash = strchr(url + n, '/');
+    if (!slash || strcmp(slash, "/latest.json") != 0 || (size_t)(slash - url - n) >= 64) return false;
+    char version[64];
+    memcpy(version, url + n, (size_t)(slash - url - n));
+    version[slash - url - n] = '\0';
+    tr_semver_t parsed;
+    char normalized[64];
+    return parse_semver_strict(version, &parsed, normalized, sizeof(normalized)) && parsed.count == 3 &&
+        !parsed.prerelease[0] && strcmp(version, normalized) == 0;
+}
+
+bool tr_update_redirect_url_allowed(const char *url, unsigned hop) {
+    if (!url || hop > 4 || strlen(url) > 8192 || strncmp(url, "https://", 8) != 0) return false;
+    for (const unsigned char *p = (const unsigned char *)url; *p; ++p)
+        if (*p <= 32 || *p >= 127 || *p == '\\' || *p == '#') return false;
+    const char *repo = TR_UPDATE_RELEASE_BASE "/download/";
+    if (strncmp(url, repo, strlen(repo)) == 0 || strcmp(url, TR_UPDATE_DEFAULT_URL) == 0)
+        return !strchr(url, '?') && !strchr(url, '%') && !strstr(url, "..");
+    const char *asset = "https://release-assets.githubusercontent.com/github-production-release-asset/";
+    const char *object = "https://objects.githubusercontent.com/github-production-release-asset/";
+    return strncmp(url, asset, strlen(asset)) == 0 || strncmp(url, object, strlen(object)) == 0;
+}
+
+static bool trusted_package(const char *url, const char *version, const char *platform) {
+    if (!url || !eligible_version(version) || !platform) return false;
+    char expected[320];
+    if (strcmp(platform, "linux-deb-amd64") == 0 || strcmp(platform, "linux-deb-arm64") == 0)
+        snprintf(expected, sizeof(expected), TR_UPDATE_RELEASE_BASE "/download/v%s/tailremote_%s_%s.deb",
+                 version, version, strcmp(platform, "linux-deb-arm64") == 0 ? "arm64" : "amd64");
+    else if (strcmp(platform, "linux-arch-x86_64") == 0)
+        snprintf(expected, sizeof(expected), TR_UPDATE_RELEASE_BASE "/download/v%s/tailremote-%s-1-x86_64.pkg.tar.zst", version, version);
+    else return false;
+    return strcmp(url, expected) == 0;
 }
 
 static bool is_deb_platform(const char *platform_key) {
@@ -349,6 +395,11 @@ bool tr_update_parse_manifest_for_platform(const char *json, size_t json_len,
         return false;
     }
 
+    const char *repository = tr_jv_str(tr_jv_get(root, "repository"), NULL);
+    const char *channel = tr_jv_str(tr_jv_get(root, "channel"), NULL);
+    if (!repository || strcmp(repository, TR_UPDATE_REPOSITORY) != 0 ||
+        !channel || strcmp(channel, TR_UPDATE_CHANNEL) != 0) { tr_json_free(root); return false; }
+
     const tr_jv_t *platforms = tr_jv_get(root, "platforms");
     const tr_jv_t *linux_plat = (tr_jv_is_obj(platforms) && is_supported_platform(platform_key))
                                     ? tr_jv_get(platforms, platform_key)
@@ -371,39 +422,32 @@ bool tr_update_parse_manifest_for_platform(const char *json, size_t json_len,
         return false;
     }
 
+    if (!eligible_version(raw_ver) || !tr_jv_is_obj(linux_plat)) { tr_json_free(root); return false; }
+    const char *top = tr_jv_str(tr_jv_get(root, "version"), NULL);
+    if (!top || strcmp(top, raw_ver) != 0) { tr_json_free(root); return false; }
     snprintf(out->latest, sizeof(out->latest), "%s", norm_ver);
-    out->available = current_version && tr_update_semver_is_newer(norm_ver, current_version);
-
+    snprintf(out->release_url, sizeof(out->release_url), TR_UPDATE_RELEASE_BASE "/tag/v%s", norm_ver);
+    const char *release_page = tr_jv_str(tr_jv_get(root, "releaseUrl"), NULL);
+    if (release_page && strcmp(release_page, out->release_url) != 0) { tr_json_free(root); return false; }
     const char *notes = select_localized_notes(root);
-    if (notes) {
-        snprintf(out->notes, sizeof(out->notes), "%s", notes);
+    if (notes) snprintf(out->notes, sizeof(out->notes), "%s", notes);
+    const tr_jv_t *urls = tr_jv_get(linux_plat, "urls");
+    const char *pkg = NULL;
+    if (tr_jv_is_arr(urls)) {
+        size_t count = tr_jv_len(urls);
+        if (!count || count > 4) { tr_json_free(root); return false; }
+        for (size_t i = 0; i < count; ++i) {
+            const char *url = tr_jv_str(tr_jv_at(urls, i), NULL);
+            if (!trusted_package(url, norm_ver, platform_key)) { tr_json_free(root); return false; }
+            if (!pkg) pkg = url;
+        }
+    } else pkg = tr_jv_str(tr_jv_get(linux_plat, "url"), NULL);
+    const char *sha = tr_jv_str(tr_jv_get(linux_plat, "sha256"), NULL);
+    if (!trusted_package(pkg, norm_ver, platform_key) || !normalize_sha256_hex(sha, out->sha256)) {
+        tr_json_free(root); return false;
     }
-
-    const char *rel_url = tr_jv_str(tr_jv_get(root, "releaseUrl"), NULL);
-    if (rel_url && tr_update_is_safe_url(rel_url)) {
-        snprintf(out->release_url, sizeof(out->release_url), "%s", rel_url);
-    } else {
-        snprintf(out->release_url, sizeof(out->release_url),
-                 "https://github.com/LewisOrton/tailremote/releases/tag/v%s", norm_ver);
-    }
-
-    if (tr_jv_is_obj(linux_plat)) {
-        const char *pkg = NULL;
-        const tr_jv_t *urls = tr_jv_get(linux_plat, "urls");
-        if (tr_jv_is_arr(urls) && tr_jv_len(urls) > 0) {
-            pkg = tr_jv_str(tr_jv_at(urls, 0), NULL);
-        }
-        if (!pkg || !pkg[0]) {
-            pkg = tr_jv_str(tr_jv_get(linux_plat, "url"), NULL);
-        }
-        if (pkg && tr_update_is_safe_url(pkg)) {
-            snprintf(out->pkg_url, sizeof(out->pkg_url), "%s", pkg);
-        }
-        const char *sha = tr_jv_str(tr_jv_get(linux_plat, "sha256"), NULL);
-        if (sha) {
-            (void)normalize_sha256_hex(sha, out->sha256);
-        }
-    }
+    snprintf(out->pkg_url, sizeof(out->pkg_url), "%s", pkg);
+    out->available = current_version && tr_update_semver_is_newer(norm_ver, current_version);
 
     tr_json_free(root);
     return true;
@@ -435,52 +479,52 @@ bool tr_update_format_command_for_platform(const char *latest_version, const cha
     const char *plat = platform_key;
     bool is_deb = is_deb_platform(plat);
 
-    char url_buf[320];
-    if (pkg_url && is_trusted_pkg_url(pkg_url)) {
-        snprintf(url_buf, sizeof(url_buf), "%s", pkg_url);
-    } else if (is_deb) {
-        const char *deb_arch = strcmp(plat, "linux-deb-arm64") == 0 ? "arm64" : "amd64";
-        snprintf(url_buf, sizeof(url_buf),
-                 "https://github.com/LewisOrton/tailremote/releases/download/v%s/tailremote_%s_%s.deb",
-                 norm_ver, norm_ver, deb_arch);
-    } else {
-        snprintf(url_buf, sizeof(url_buf),
-                 "https://github.com/LewisOrton/tailremote/releases/download/v%s/tailremote-%s-1-x86_64.pkg.tar.zst",
-                 norm_ver, norm_ver);
-    }
-
+    if (!trusted_package(pkg_url, norm_ver, plat)) return false;
     char sha_norm[65];
-    char sha_clause[144] = { 0 };
-    if (sha256 && normalize_sha256_hex(sha256, sha_norm)) {
-        snprintf(sha_clause, sizeof(sha_clause),
-                 "printf '%%s  %%s\\n' '%s' \"$f\" | sha256sum -c - && ",
-                 sha_norm);
-    }
+    if (!normalize_sha256_hex(sha256, sha_norm)) return false;
+    const char *url_buf = pkg_url;
+    char sha_clause[144];
+    snprintf(sha_clause, sizeof(sha_clause), "printf '%%s  %%s\\n' '%s' \"$f\" | sha256sum -c - && ", sha_norm);
+
+    /* Follow only an authenticated GitHub repository response to its release
+     * asset CDN. Check each next URL before curl is allowed to contact it. */
+    const char *download =
+        "fetch(){ u=\"$1\"; for i in 0 1 2 3 4; do "
+        "case \"$u\" in *[![:graph:]]*|*'#'*|*'\\'*) return 1;; esac; "
+        "case \"$u\" in " TR_UPDATE_RELEASE_BASE "/download/*) "
+        "case \"$u\" in *'?'*|*'%'*|*'..'*) return 1;; esac;; "
+        "https://release-assets.githubusercontent.com/github-production-release-asset/*|"
+        "https://objects.githubusercontent.com/github-production-release-asset/*) ;; *) return 1;; esac; "
+        "r=$(curl -q --proto '=https' --max-redirs 0 --max-time 120 --connect-timeout 10 "
+        "-sS -o \"$f\" -w '%{http_code}|%{redirect_url}' -- \"$u\") || return 1; "
+        "c=${r%%|*}; u=${r#*|}; case \"$c\" in 200) return 0;; 301|302|303|307|308) ;; *) return 1;; esac; "
+        "done; return 1; }; ";
 
     int n = 0;
     if (is_deb) {
         const char *deb_arch = strcmp(plat, "linux-deb-arm64") == 0 ? "arm64" : "amd64";
         n = snprintf(out, cap,
                      "d=$(mktemp -d) && (trap 'rm -rf \"$d\"' EXIT; "
-                     "f=\"$d/tailremote-%s-%s.deb\"; curl -fsSL -o \"$f\" '%s' && "
+                     "f=\"$d/tailremote-%s-%s.deb\"; %sfetch '%s' && "
                      "%ssudo apt-get install -y \"$f\" && "
                      "systemctl --user daemon-reload && "
                      "(! systemctl --user is-enabled --quiet tailremote-host.service || "
                      "systemctl --user reenable tailremote-host.service) && "
                      "systemctl --user restart tailremote-host.service)",
-                     norm_ver, deb_arch, url_buf, sha_clause);
+                     norm_ver, deb_arch, download, url_buf, sha_clause);
     } else {
         n = snprintf(out, cap,
                      "d=$(mktemp -d) && (trap 'rm -rf \"$d\"' EXIT; "
-                     "f=\"$d/tailremote-%s-1-x86_64.pkg.tar.zst\"; curl -fsSL -o \"$f\" '%s' && "
+                     "f=\"$d/tailremote-%s-1-x86_64.pkg.tar.zst\"; %sfetch '%s' && "
                      "%ssudo pacman -U \"$f\" && "
                      "systemctl --user daemon-reload && "
                      "(! systemctl --user is-enabled --quiet tailremote-host.service || "
                      "systemctl --user reenable tailremote-host.service) && "
                      "systemctl --user restart tailremote-host.service)",
-                     norm_ver, url_buf, sha_clause);
+                     norm_ver, download, url_buf, sha_clause);
     }
-    return n > 0 && (size_t)n < cap;
+    if (n <= 0 || (size_t)n >= cap) { out[0] = '\0'; return false; }
+    return true;
 }
 
 bool tr_update_format_command(const char *latest_version, const char *pkg_url,
@@ -529,12 +573,12 @@ bool tr_update_build_terminal_argv(const char *term, const char *cmd, const char
 
 bool tr_update_launch_terminal_for_platform(const char *latest_version, const char *pkg_url,
                                             const char *sha256, const char *platform_key) {
-    char cmd[1024];
+    char cmd[TR_UPDATE_COMMAND_CAPACITY];
     if (!tr_update_format_command_for_platform(latest_version, pkg_url, sha256, platform_key,
                                                cmd, sizeof(cmd))) {
         return false;
     }
-    char script[1152];
+    char script[8192];
     int sn = snprintf(script, sizeof(script),
                       "%s || { echo ''; read -rp 'Press Enter to close...'; }",
                       cmd);
@@ -580,39 +624,49 @@ bool tr_update_fetch(const char *current_version, const atomic_bool *stop_flag,
     if (!url || !url[0]) {
         url = TR_UPDATE_DEFAULT_URL;
     }
-    if (!tr_update_is_safe_url(url)) return false;
-
+    if (!tr_update_manifest_url_allowed(url)) return false;
+    char current[8193];
+    snprintf(current, sizeof(current), "%s", url);
     char ua[96];
-    snprintf(ua, sizeof(ua), "TailRemote-Updater/%s", current_version);
-
-    const char *argv[] = {
-        "curl",
-        "-fsSL",
-        "--max-time", "8",
-        "--connect-timeout", "5",
-        "-H", "Accept: application/json",
-        "-H", "Cache-Control: no-cache",
-        "-A", ua,
-        "--", url,
-        NULL
-    };
-
-    char *body = NULL;
-    size_t body_len = 0;
-    int exit_code = -1;
-    if (tr_proc_capture_cancellable(argv, 10000, 256 * 1024, false, stop_flag,
-                                    &body, &body_len, &exit_code) != 0) {
+    snprintf(ua, sizeof(ua), "TailRemote-Fork-Updater/%s", current_version);
+    for (unsigned hop = 0; hop <= 4; ++hop) {
+        if (stop_flag && atomic_load(stop_flag)) return false;
+        const char *argv[] = {
+            "curl", "-q", "-sS", "--proto", "=https", "--max-redirs", "0",
+            "--max-time", "8", "--connect-timeout", "5",
+            "-H", "Accept: application/json", "-H", "Cache-Control: no-cache", "-A", ua,
+            "-w", "\nTAILREMOTE_HTTP_STATUS=%{http_code}\nTAILREMOTE_REDIRECT=%{redirect_url}\n",
+            "--", current, NULL
+        };
+        char *body = NULL;
+        size_t length = 0;
+        int exit_code = -1;
+        if (tr_proc_capture_cancellable(argv, 10000, 256 * 1024, false, stop_flag,
+                                       &body, &length, &exit_code) != 0 || exit_code != 0 || !body) {
+            free(body); return false;
+        }
+        if (stop_flag && atomic_load(stop_flag)) { free(body); return false; }
+        const char *marker = "\nTAILREMOTE_HTTP_STATUS=";
+        char *status = NULL, *next = body;
+        while ((next = strstr(next, marker)) != NULL) { status = next; next += strlen(marker); }
+        char *redirect = status ? strstr(status, "\nTAILREMOTE_REDIRECT=") : NULL;
+        if (!status || !redirect) { free(body); return false; }
+        int code = atoi(status + strlen(marker));
+        redirect += strlen("\nTAILREMOTE_REDIRECT=");
+        char *end = strchr(redirect, '\n');
+        if (end) *end = '\0';
+        *status = '\0';
+        if (code == 200) {
+            bool ok = tr_update_parse_manifest(body, strlen(body), current_version, out);
+            free(body); return ok;
+        }
+        bool allowed = (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) &&
+            tr_update_redirect_url_allowed(redirect, hop + 1);
+        if (allowed) snprintf(current, sizeof(current), "%s", redirect);
         free(body);
-        return false;
+        if (!allowed) return false;
     }
-    if (exit_code != 0 || !body || body_len == 0) {
-        free(body);
-        return false;
-    }
-
-    bool ok = tr_update_parse_manifest(body, body_len, current_version, out);
-    free(body);
-    return ok;
+    return false;
 }
 
 bool tr_update_refresh_if_stale(const char *current_version, const atomic_bool *stop_flag,

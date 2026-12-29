@@ -1,26 +1,37 @@
 name: CI Checks
 
 on:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - main
     paths:
       - 'web/**'
+      - 'workers/**'
       - 'scripts/minify-web.py'
       - 'scripts/minify_web_assets.py'
+      - 'scripts/generate-latest-json.mjs'
       - 'tests/*.test.mjs'
       - 'tests/web_smoke.py'
+      - 'tests/session-cleanup-browser.py'
+      - 'tests/cloud-browser-smoke.py'
       - 'tests/e2e/smoke/*'
       - 'tests/e2e/datachannel-recovery.test.mjs'
       - 'tests/linux/**'
       - 'tests/media/**'
       - 'tests/macos/**'
+      - 'tests/native-ipv4-media.py'
+      - 'tests/windows/test_updater_apply_freshness.py'
+      - 'windows/host/updater/**'
       - 'tailrtc/**'
       - 'linux/**'
       - 'macos/**'
       - 'shared/**'
       - '.github/workflows/ci-checks.yml'
       - '.github/workflows/release.yml'
+      - '.github/workflows/build-windows.yml'
       - '.github/workflows/retry-capacity.yml'
       - 'scripts/retry-capacity.cjs'
   workflow_dispatch:
@@ -29,7 +40,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-checks-${{ github.ref }}
+  # A rerun cannot cancel/replace the latest first attempt, even if a new push
+  # arrives between the retry script's final freshness check and the API call.
+  group: ci-checks-${{ github.ref }}-${{ github.run_attempt == 1 && 'latest' || format('retry-{0}', github.run_id) }}
   cancel-in-progress: true
 
 jobs:
@@ -38,6 +51,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       web: ${{ steps.filter.outputs.web }}
+      worker: ${{ steps.filter.outputs.worker }}
       tailrtc: ${{ steps.filter.outputs.tailrtc }}
       linux: ${{ steps.filter.outputs.linux }}
       macos: ${{ steps.filter.outputs.macos }}
@@ -61,6 +75,7 @@ jobs:
           set_all_true() {
             {
               echo "web=true"
+              echo "worker=true"
               echo "tailrtc=true"
               echo "linux=true"
               echo "macos=true"
@@ -85,6 +100,7 @@ jobs:
           fi
 
           web=false
+          worker=false
           tailrtc=false
           linux=false
           macos=false
@@ -97,11 +113,16 @@ jobs:
                 ;;
               web/*|scripts/minify-web*|scripts/minify_web_assets.py)
                 web=true
+                worker=true
                 linux=true
                 macos=true
                 ;;
-              tests/*.test.mjs|tests/web_smoke.py|tests/e2e/smoke/*|tests/e2e/datachannel-recovery.test.mjs)
+              windows/host/updater/*|tests/windows/test_updater_apply_freshness.py|scripts/generate-latest-json.mjs|tests/*.test.mjs|tests/web_smoke.py|tests/session-cleanup-browser.py|tests/e2e/smoke/*|tests/e2e/datachannel-recovery.test.mjs)
                 web=true
+                ;;
+              workers/*|tests/cloud-browser-smoke.py)
+                worker=true
+                macos=true
                 ;;
               tailrtc/*)
                 tailrtc=true
@@ -115,7 +136,7 @@ jobs:
               linux/*|tests/linux/*|tests/media/*)
                 linux=true
                 ;;
-              macos/*|tests/macos/*|.github/workflows/release.yml)
+              macos/*|tests/macos/*|tests/native-ipv4-media.py|.github/workflows/release.yml|.github/workflows/build-windows.yml)
                 macos=true
                 ;;
             esac
@@ -123,6 +144,7 @@ jobs:
 
           {
             echo "web=$web"
+            echo "worker=$worker"
             echo "tailrtc=$tailrtc"
             echo "linux=$linux"
             echo "macos=$macos"
@@ -146,13 +168,47 @@ jobs:
       - name: Run JS unit tests
         run: node --test tests/*.test.mjs
 
+      - name: Run portable Windows updater apply preflight
+        run: |
+          python3 tests/windows/test_updater_apply_freshness.py
+
       - name: Run headless Chromium web smoke test
         run: python3 tests/web_smoke.py
+
+      - name: Run browser session retirement regression
+        run: |
+          python3 tests/session-cleanup-browser.py
 
       - name: Run Chromium DataChannel recovery E2E
         env:
           WEB_E2E_CHROME: /usr/bin/google-chrome
         run: node --test tests/e2e/datachannel-recovery.test.mjs
+
+  worker-checks:
+    name: Cloudflare Worker & DO Integration
+    needs: changes
+    if: needs.changes.outputs.worker == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.24.0'
+      - name: Install Bun
+        run: npm install --global bun@1.3.5
+      - name: Install locked Worker dependencies
+        working-directory: workers
+        run: bun install --frozen-lockfile
+      - name: Run real workerd tests
+        working-directory: workers
+        run: bun run test
+      - name: Validate Worker bundle and assets
+        working-directory: workers
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+        run: bun run dry-run --outdir "${RUNNER_TEMP}/tailremote-worker"
 
   tailrtc-tests:
     name: TailRTC C Unit Tests (ASan/UBSan)
@@ -199,6 +255,18 @@ jobs:
           pacman -Syu --noconfirm --needed \
             cmake ninja pkgconf libdrm wayland wayland-protocols libpipewire libei \
             curl openssl bzip2 tar python x264 openh264 dbus
+
+      - name: Run Direct startup credential log regression
+        run: |
+          python3 tests/linux/test_direct_startup_log.py
+
+      - name: Run fork updater parser and shell contracts
+        run: |
+          python3 tests/linux/test_updater_channel.py
+
+      - name: Run fork updater CLI component contracts
+        run: |
+          python3 tests/linux/test_updater_cli.py
 
       - name: Build and test Linux host
         run: |
@@ -277,17 +345,46 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      - name: Identify macOS Xcode for the thin-LTO cache
+        id: xcode
+        run: |
+          XCODE_INFO=$(xcodebuild -version)
+          [[ -n "$XCODE_INFO" ]]
+          echo "$XCODE_INFO"
+          VER=$(printf '%s\n' "$XCODE_INFO" | tr '\n' '-' | tr -cs 'A-Za-z0-9._-' '_')
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
       - name: Cache Mbed TLS (macOS)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: tailrtc/.deps/mbedtls-min
-          key: mbedtls-macos-${{ runner.arch }}-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.sh', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/apple_alt/**') }}
+          key: mbedtls-macos-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.sh', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/apple_alt/**') }}
 
       - name: Build minimal Mbed TLS 3.6.x
         run: ./tailrtc/scripts/build_mbedtls_min.sh
 
+      - name: Run Darwin IPv6 address flag regression
+        run: |
+          BUILD_DIR="${RUNNER_TEMP}/tailremote-ipv6-flags"
+          cmake -S tailrtc -B "$BUILD_DIR" -DTAILRTC_BUILD_TESTS=ON
+          cmake --build "$BUILD_DIR" --target test_ipv6_address_flags --parallel
+          ctest --test-dir "$BUILD_DIR" --output-on-failure --no-tests=error -R '^test_ipv6_address_flags$'
+
+      - name: Set up Node.js for Swift/workerd/browser integration
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.24.0'
+
+      - name: Install Bun and locked Worker dependencies
+        run: |
+          npm install --global bun@1.3.5
+          cd workers
+          bun install --frozen-lockfile
+
       - name: Run macOS HostHTTPServerTests
+        env:
+          TAILREMOTE_SETTINGS_PATH: ${{ runner.temp }}/tailremote-tests/settings.json
         run: swift test --package-path macos --filter HostHTTPServerTests
 
       - name: Run macOS release contract tests
-        run: python3 -m unittest -v tests/macos/test_release_contract.py
+        run: python3 -m unittest -v tests/macos/test_release_contract.py tests/macos/test_ci_delivery_contract.py

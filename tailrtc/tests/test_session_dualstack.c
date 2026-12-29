@@ -226,7 +226,7 @@ typedef struct test_session_s {
     const char *peer_pwd;
 } test_session_t;
 
-static void start_session(test_session_t *ts, const char *setup_role)
+static void start_session_preference(test_session_t *ts, const char *setup_role, unsigned preference_ms, int remote_v6)
 {
     memset(ts, 0, sizeof(*ts));
     atomic_init(&ts->cb.connected, 0);
@@ -269,6 +269,11 @@ static void start_session(test_session_t *ts, const char *setup_role)
         "a=fmtp:104 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640032\r\n",
         ts->peer_ufrag, ts->peer_pwd, tailrtc_dtls_fingerprint(ts->peer_dtls), setup_role);
     CHECK(olen > 0 && (size_t)olen < sizeof(offer));
+    if (remote_v6) {
+        CHECK(strlen(offer) + 100 < sizeof(offer));
+        strcat(offer, "a=candidate:v6 1 udp 2122260223 ::1 9 typ host\r\n");
+    }
+    tailrtc_set_ipv6_preference(ts->rtc, preference_ms);
 
     const char *host_ips[] = {"127.0.0.1", "::1"};
     char answer[4096];
@@ -276,6 +281,11 @@ static void start_session(test_session_t *ts, const char *setup_role)
     CHECK(parse_answer_field(answer, "a=ice-ufrag:", ts->srv_ufrag, sizeof(ts->srv_ufrag)) == 0);
     CHECK(parse_answer_field(answer, "a=ice-pwd:", ts->srv_pwd, sizeof(ts->srv_pwd)) == 0);
     CHECK(parse_answer_field(answer, "a=fingerprint:sha-256 ", ts->srv_fp, sizeof(ts->srv_fp)) == 0);
+}
+
+static void start_session(test_session_t *ts, const char *setup_role)
+{
+    start_session_preference(ts, setup_role, 0, 0);
 }
 
 /* Wait for and optionally reply to an outbound STUN Binding Request from TailRTC on `ep`. */
@@ -760,6 +770,69 @@ static void run_delayed_clienthello_pinned_active(void)
     tailrtc_sock_close(epB.sock);
 }
 
+/* Real authenticated ICE, DTLS and decrypted SRTP on separate IPv4/IPv6 UDP
+ * endpoints. An IPv4 nomination is actually withheld during the IPv6 window. */
+static void run_bounded_family_preference(int mode)
+{
+    test_session_t ts;
+    start_session_preference(&ts, "active", 350, mode != 2);
+    peer_ep_t v4, v6;
+    init_peer_ep(&v4, 0, ts.srv_port);
+    init_peer_ep(&v6, 1, ts.srv_port);
+    uint64_t start = tailrtc_now_ms();
+    send_use_candidate(&v4, ts.srv_ufrag, ts.srv_pwd, ts.peer_ufrag, 0x80);
+    if (mode != 2) {
+        test_sleep_ms(90);
+        tailrtc_stats_t before;
+        tailrtc_get_stats(ts.rtc, &before);
+        CHECK(!before.ice_connected && before.selected_address_family == 0);
+    }
+    peer_ep_t *selected = &v4;
+    if (mode == 0) {
+        send_use_candidate(&v6, ts.srv_ufrag, ts.srv_pwd, ts.peer_ufrag, 0x90);
+        selected = &v6;
+        wait_ice_connected(ts.rtc);
+    } else if (mode == 1) {
+        /* IPv6 checks get no response, even though a v6 candidate was offered. */
+        uint64_t end = start + 1500;
+        while (!atomic_load(&ts.rtc->ice_connected) && tailrtc_now_ms() < end) {
+            send_use_candidate(&v4, ts.srv_ufrag, ts.srv_pwd, ts.peer_ufrag, 0xa0);
+            test_sleep_ms(20);
+        }
+        CHECK(tailrtc_now_ms() - start >= 330);
+        CHECK(atomic_load(&ts.rtc->ice_connected));
+    } else {
+        wait_ice_connected(ts.rtc);
+        CHECK(tailrtc_now_ms() - start < 300); /* IPv4-only: no 350 ms grace */
+    }
+    tailrtc_stats_t st;
+    tailrtc_get_stats(ts.rtc, &st);
+    CHECK(st.selected_address_family == (mode == 0 ? 6 : 4));
+    CHECK(tailrtc_dtls_start(ts.peer_dtls, 0, ts.srv_fp, peer_dtls_send, selected) == 0);
+    tailrtc_srtp_keys_t keys;
+    complete_dtls_on_ep(&ts, selected, 0, &keys);
+    tailrtc_srtp_t *srtp = tailrtc_srtp_create(&keys);
+    CHECK(srtp != NULL);
+    assert_video_arrives_on(ts.rtc, srtp, selected, 90000);
+    tailrtc_destroy(ts.rtc);
+    tailrtc_srtp_destroy(srtp);
+    tailrtc_dtls_destroy(ts.peer_dtls);
+    tailrtc_sock_close(v4.sock); tailrtc_sock_close(v6.sock);
+}
+
+static void run_neither_family_reachable(void)
+{
+    test_session_t ts;
+    start_session_preference(&ts, "active", 100, 1);
+    test_sleep_ms(250);
+    tailrtc_stats_t st;
+    tailrtc_get_stats(ts.rtc, &st);
+    CHECK(!st.ice_connected && !st.dtls_connected && !st.connected && !st.selected_address_family);
+    CHECK(!st.packets_sent);
+    tailrtc_destroy(ts.rtc);
+    tailrtc_dtls_destroy(ts.peer_dtls);
+}
+
 int main(void)
 {
 #if defined(_WIN32)
@@ -767,6 +840,10 @@ int main(void)
     CHECK(WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
 #endif
     CHECK(tailrtc_srtp_global_init() == 0);
+    run_bounded_family_preference(0);
+    run_bounded_family_preference(1);
+    run_bounded_family_preference(2);
+    run_neither_family_reachable();
 
     run_dualstack_race(1, 1); /* IPv6-first, IPv4-competing, DTLS on IPv6 */
     run_dualstack_race(0, 1); /* IPv4-first, IPv6-competing, DTLS on IPv4 */

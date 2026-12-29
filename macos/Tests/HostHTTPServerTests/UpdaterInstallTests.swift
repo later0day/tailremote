@@ -3,6 +3,18 @@ import XCTest
 @testable import TailRemote
 
 extension UpdaterMenuTests {
+    func approvedReleaseFixture(version: String = "2.5.3", sha: String = String(repeating: "a", count: 64),
+                                url: String? = nil) -> UpdateRelease {
+        #if arch(arm64)
+        let arch = "arm64"
+        #else
+        let arch = "x86_64"
+        #endif
+        return UpdateRelease(version: version, notes: "Approved fixture",
+                             urls: [URL(string: url ?? "https://github.com/later0day/tailremote/releases/download/v\(version)/TailRemote-\(version)-\(arch).zip")!],
+                             sha256: sha)
+    }
+
     func testSemVerStrictness() {
         XCTAssertFalse(SemVer.isNewer("2.0.0", than: "2.0.0"))
         XCTAssertFalse(SemVer.isNewer("1.9.9", than: "2.0.0"))
@@ -20,7 +32,7 @@ extension UpdaterMenuTests {
         let realAppsDir = fixtureRoot.appendingPathComponent("RealApps", isDirectory: true)
         let realApp = try createAppBundle(
             at: realAppsDir.appendingPathComponent("TailRemote.app", isDirectory: true),
-            version: "2.0.0"
+            version: "9.0.0"
         )
         let realExec = realApp.appendingPathComponent("Contents/MacOS/TailRemote")
         let brewBin = fixtureRoot.appendingPathComponent("homebrew/bin", isDirectory: true)
@@ -43,27 +55,27 @@ extension UpdaterMenuTests {
         for candidate in [directLink, chainedLink, viaLinkedApp] {
             let resolved = InstalledAppBundle.resolve(executableURL: candidate)
             XCTAssertEqual(resolved, expectedCanonicalApp)
-            XCTAssertEqual(resolved?.version, "2.0.0")
+            XCTAssertEqual(resolved?.version, "9.0.0")
         }
 
         let symlinkUpdater = makeTestUpdater(executableURL: directLink)
-        XCTAssertEqual(symlinkUpdater.currentVersion, "2.0.0")
+        XCTAssertEqual(symlinkUpdater.currentVersion, "9.0.0")
 
-        // Equal version (2.0.0) must stay idle
-        let equalManifest = manifestJSON(version: "2.0.0")
+        // Equal version (9.0.0) must stay idle
+        let equalManifest = manifestJSON(version: "9.0.0")
         StubUpdaterURLProtocol.installHandler { _, proto in
             proto.respond(headers: ["Content-Type": "application/json"], data: equalManifest)
         }
         await symlinkUpdater.checkForUpdates(manual: false, showAlerts: false)
         XCTAssertEqual(symlinkUpdater.state, .idle)
 
-        // Newer version (2.1.0) must become available
-        let newerManifest = manifestJSON(version: "2.1.0")
+        // Newer version (9.1.0) must become available
+        let newerManifest = manifestJSON(version: "9.1.0")
         StubUpdaterURLProtocol.installHandler { _, proto in
             proto.respond(headers: ["Content-Type": "application/json"], data: newerManifest)
         }
         await symlinkUpdater.checkForUpdates(manual: false, showAlerts: false)
-        XCTAssertEqual(symlinkUpdater.availableRelease?.version, "2.1.0")
+        XCTAssertEqual(symlinkUpdater.availableRelease?.version, "9.1.0")
     }
 
     func testOrdinaryDirectoryAndMalformedBundlesAreRejected() async throws {
@@ -102,7 +114,7 @@ extension UpdaterMenuTests {
         let fakeRelease = UpdateRelease(
             version: "99.0.0",
             notes: "",
-            urls: [URL(string: "https://updates.tailremote.com/downloads/TailRemote-99.0.0.zip")!],
+            urls: [URL(string: "https://github.com/later0day/tailremote/releases/download/v99.0.0/TailRemote-99.0.0-arm64.zip")!],
             sha256: String(repeating: "a", count: 64)
         )
         standaloneUpdater.install(release: fakeRelease)
@@ -177,11 +189,12 @@ extension UpdaterMenuTests {
         try Data("git-ok".utf8).write(to: gitSentinel)
 
         let stage1 = fixtureRoot.appendingPathComponent("TailRemote-Update-\(UUID().uuidString)", isDirectory: true)
-        let newApp1 = try createAppBundle(at: stage1.appendingPathComponent("TailRemote.app", isDirectory: true), version: "2.1.0")
+        let newApp1 = try createAppBundle(at: stage1.appendingPathComponent("TailRemote.app", isDirectory: true), version: "2.5.3", adHocSign: true)
         let proc1 = try AppUpdater.launchSwapHelper(
             newAppURL: newApp1,
             targetAppURL: brewBin,
             stageDir: stage1,
+            approvedRelease: approvedReleaseFixture(),
             pid: deadPID,
             relaunchExecutable: "/usr/bin/true"
         )
@@ -201,11 +214,12 @@ extension UpdaterMenuTests {
         let symlinkTarget = fixtureRoot.appendingPathComponent("swap-symlink/TailRemote.app")
         try fm.createSymbolicLink(at: symlinkTarget, withDestinationURL: realTarget)
         let stage2 = fixtureRoot.appendingPathComponent("TailRemote-Update-\(UUID().uuidString)", isDirectory: true)
-        let newApp2 = try createAppBundle(at: stage2.appendingPathComponent("TailRemote.app", isDirectory: true), version: "2.1.0")
+        let newApp2 = try createAppBundle(at: stage2.appendingPathComponent("TailRemote.app", isDirectory: true), version: "2.5.3", adHocSign: true)
         let proc2 = try AppUpdater.launchSwapHelper(
             newAppURL: newApp2,
             targetAppURL: symlinkTarget,
             stageDir: stage2,
+            approvedRelease: approvedReleaseFixture(),
             pid: deadPID,
             relaunchExecutable: "/usr/bin/true"
         )
@@ -221,11 +235,12 @@ extension UpdaterMenuTests {
             bundleID: "com.example.not-tailremote"
         )
         let stage3 = fixtureRoot.appendingPathComponent("TailRemote-Update-\(UUID().uuidString)", isDirectory: true)
-        let newApp3 = try createAppBundle(at: stage3.appendingPathComponent("TailRemote.app", isDirectory: true), version: "2.1.0")
+        let newApp3 = try createAppBundle(at: stage3.appendingPathComponent("TailRemote.app", isDirectory: true), version: "2.5.3", adHocSign: true)
         let proc3 = try AppUpdater.launchSwapHelper(
             newAppURL: newApp3,
             targetAppURL: otherApp,
             stageDir: stage3,
+            approvedRelease: approvedReleaseFixture(),
             pid: deadPID,
             relaunchExecutable: "/usr/bin/true"
         )
@@ -250,19 +265,20 @@ extension UpdaterMenuTests {
         try fm.createSymbolicLink(at: cliSymlink, withDestinationURL: targetApp.appendingPathComponent("Contents/MacOS/TailRemote"))
 
         let stageSuccess = fixtureRoot.appendingPathComponent("TailRemote-Update-\(UUID().uuidString)", isDirectory: true)
-        let newAppSuccess = try createAppBundle(at: stageSuccess.appendingPathComponent("TailRemote.app", isDirectory: true), version: "2.1.0")
+        let newAppSuccess = try createAppBundle(at: stageSuccess.appendingPathComponent("TailRemote.app", isDirectory: true), version: "2.5.3", adHocSign: true)
 
         let okProc = try AppUpdater.launchSwapHelper(
             newAppURL: newAppSuccess,
             targetAppURL: targetApp,
             stageDir: stageSuccess,
+            approvedRelease: approvedReleaseFixture(),
             pid: deadPID,
             relaunchExecutable: "/usr/bin/true"
         )
         okProc.waitUntilExit()
         XCTAssertEqual(okProc.terminationStatus, 0)
-        XCTAssertEqual(InstalledAppBundle.validate(appBundleURL: targetApp)?.version, "2.1.0")
-        XCTAssertEqual(InstalledAppBundle.resolve(executableURL: cliSymlink)?.version, "2.1.0")
+        XCTAssertEqual(InstalledAppBundle.validate(appBundleURL: targetApp)?.version, "2.5.3")
+        XCTAssertEqual(InstalledAppBundle.resolve(executableURL: cliSymlink)?.version, "2.5.3")
         XCTAssertEqual(try String(contentsOf: brewSentinel, encoding: .utf8), "brew-preserved")
         XCTAssertFalse(fm.fileExists(atPath: stageSuccess.path))
         let remainingAfterSuccess = try fm.contentsOfDirectory(atPath: appsDir.path)
@@ -272,12 +288,13 @@ extension UpdaterMenuTests {
         let rollbackDir = fixtureRoot.appendingPathComponent("swap-rollback/Applications", isDirectory: true)
         let rollbackTarget = try createAppBundle(at: rollbackDir.appendingPathComponent("TailRemote.app", isDirectory: true), version: "2.0.0")
         let stageFail = fixtureRoot.appendingPathComponent("TailRemote-Update-\(UUID().uuidString)", isDirectory: true)
-        let newAppFail = try createAppBundle(at: stageFail.appendingPathComponent("TailRemote.app", isDirectory: true), version: "2.1.0")
+        let newAppFail = try createAppBundle(at: stageFail.appendingPathComponent("TailRemote.app", isDirectory: true), version: "2.5.3", adHocSign: true)
 
         let failProc = try AppUpdater.launchSwapHelper(
             newAppURL: newAppFail,
             targetAppURL: rollbackTarget,
             stageDir: stageFail,
+            approvedRelease: approvedReleaseFixture(),
             pid: deadPID,
             relaunchExecutable: "/usr/bin/false"
         )
@@ -292,11 +309,9 @@ extension UpdaterMenuTests {
         let copyFailDir = fixtureRoot.appendingPathComponent("swap-copyfail/Applications", isDirectory: true)
         let copyFailTarget = try createAppBundle(at: copyFailDir.appendingPathComponent("TailRemote.app", isDirectory: true), version: "2.0.0")
         let stageCopyFail = fixtureRoot.appendingPathComponent("TailRemote-Update-\(UUID().uuidString)", isDirectory: true)
-        let newAppCopyFail = try createAppBundle(at: stageCopyFail.appendingPathComponent("TailRemote.app", isDirectory: true), version: "2.1.0")
-        let unreadableFile = newAppCopyFail.appendingPathComponent("Contents/unreadable.bin")
-        try Data("secret".utf8).write(to: unreadableFile)
-        try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: unreadableFile.path)
-        defer { try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: unreadableFile.path) }
+        let newAppCopyFail = try createAppBundle(at: stageCopyFail.appendingPathComponent("TailRemote.app", isDirectory: true), version: "2.5.3", adHocSign: true)
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: copyFailDir.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: copyFailDir.path) }
 
         let relaunchMarker = fixtureRoot.appendingPathComponent("swap-copyfail/relaunch.txt")
         let relaunchRecorder = fixtureRoot.appendingPathComponent("swap-copyfail/record-relaunch.sh")
@@ -307,6 +322,7 @@ extension UpdaterMenuTests {
             newAppURL: newAppCopyFail,
             targetAppURL: copyFailTarget,
             stageDir: stageCopyFail,
+            approvedRelease: approvedReleaseFixture(),
             pid: deadPID,
             relaunchExecutable: relaunchRecorder.path
         )
@@ -328,30 +344,34 @@ extension UpdaterMenuTests {
         )
         let installed = try XCTUnwrap(InstalledAppBundle.validate(appBundleURL: installedAppURL))
 
-        // Valid ad-hoc signed 2.1.0 archive
+        // Valid ad-hoc signed 2.5.3 archive
         let validApp = try createAppBundle(
             at: fixtureRoot.appendingPathComponent("archive-test/ValidSrc/TailRemote.app", isDirectory: true),
-            version: "2.1.0",
+            version: "2.5.3",
             adHocSign: true
         )
         let validZip = fixtureRoot.appendingPathComponent("archive-test/valid.zip")
         try zipDirectory(validApp, to: validZip)
         let validHex = try sha256Hex(of: validZip)
-        let staged = try AppUpdater.verifyAndStageUpdate(zipURL: validZip, expectedHex: validHex, installedApp: installed)
+        let staged = try AppUpdater.verifyAndStageUpdate(zipURL: validZip, expectedHex: validHex, installedApp: installed, approvedRelease: approvedReleaseFixture(sha: validHex))
         defer { try? fm.removeItem(at: staged.stageDir) }
-        XCTAssertEqual(InstalledAppBundle.validate(appBundleURL: staged.extractedApp)?.version, "2.1.0")
+        XCTAssertEqual(InstalledAppBundle.validate(appBundleURL: staged.extractedApp)?.version, "2.5.3")
+
+        // An older source-generation archive cannot masquerade as a future manifest release.
+        XCTAssertThrowsError(try AppUpdater.verifyAndStageUpdate(zipURL: validZip, expectedHex: validHex,
+                                                                 installedApp: installed, approvedRelease: approvedReleaseFixture(version: "2.5.4", sha: validHex)))
 
         // Wrong bundle ID archive must be rejected
         let wrongIDApp = try createAppBundle(
             at: fixtureRoot.appendingPathComponent("archive-test/WrongIDSrc/TailRemote.app", isDirectory: true),
-            version: "2.1.0",
+            version: "2.5.3",
             bundleID: "com.example.imposter",
             adHocSign: true
         )
         let wrongIDZip = fixtureRoot.appendingPathComponent("archive-test/wrong-id.zip")
         try zipDirectory(wrongIDApp, to: wrongIDZip)
         let wrongIDHex = try sha256Hex(of: wrongIDZip)
-        XCTAssertThrowsError(try AppUpdater.verifyAndStageUpdate(zipURL: wrongIDZip, expectedHex: wrongIDHex, installedApp: installed))
+        XCTAssertThrowsError(try AppUpdater.verifyAndStageUpdate(zipURL: wrongIDZip, expectedHex: wrongIDHex, installedApp: installed, approvedRelease: approvedReleaseFixture(sha: wrongIDHex)))
 
         // Symlinked .app inside archive must be rejected
         let symlinkSrcDir = fixtureRoot.appendingPathComponent("archive-test/SymlinkSrc", isDirectory: true)
@@ -367,6 +387,118 @@ extension UpdaterMenuTests {
         zipProc.waitUntilExit()
         XCTAssertEqual(zipProc.terminationStatus, 0, "Expected zip -y to preserve symlink entry")
         let symlinkHex = try sha256Hex(of: symlinkZip)
-        XCTAssertThrowsError(try AppUpdater.verifyAndStageUpdate(zipURL: symlinkZip, expectedHex: symlinkHex, installedApp: installed))
+        XCTAssertThrowsError(try AppUpdater.verifyAndStageUpdate(zipURL: symlinkZip, expectedHex: symlinkHex, installedApp: installed, approvedRelease: approvedReleaseFixture(sha: symlinkHex)))
     }
+    func testStagingRejectsMissingApprovalBeforeAcceptingSignedArchive() throws {
+        let target = try createAppBundle(at: fixtureRoot.appendingPathComponent("approval/Installed/TailRemote.app"),
+                                         version: "2.0.0", adHocSign: true)
+        let installed = try XCTUnwrap(InstalledAppBundle.validate(appBundleURL: target))
+        let next = try createAppBundle(at: fixtureRoot.appendingPathComponent("approval/New/TailRemote.app"),
+                                       version: "2.5.3", adHocSign: true)
+        let zip = fixtureRoot.appendingPathComponent("approval/next.zip")
+        try zipDirectory(next, to: zip)
+        let hash = try sha256Hex(of: zip)
+        XCTAssertThrowsError(try AppUpdater.verifyAndStageUpdate(zipURL: zip, expectedHex: hash, installedApp: installed))
+    }
+
+    func testStagingRejectsHistoricalReleaseWrongPlatformAndUnboundHash() throws {
+        let target = try createAppBundle(at: fixtureRoot.appendingPathComponent("stage-policy/Installed/TailRemote.app"),
+                                         version: "2.0.0", adHocSign: true)
+        let installed = try XCTUnwrap(InstalledAppBundle.validate(appBundleURL: target))
+        let old = try createAppBundle(at: fixtureRoot.appendingPathComponent("stage-policy/Old/TailRemote.app"),
+                                      version: "2.5.2", adHocSign: true)
+        let zip = fixtureRoot.appendingPathComponent("stage-policy/old.zip")
+        try zipDirectory(old, to: zip)
+        let hash = try sha256Hex(of: zip)
+        XCTAssertThrowsError(try AppUpdater.verifyAndStageUpdate(zipURL: zip, expectedHex: hash, installedApp: installed, approvedRelease: nil))
+        XCTAssertThrowsError(try AppUpdater.verifyAndStageUpdate(zipURL: zip, expectedHex: hash, installedApp: installed,
+                                                                 approvedRelease: approvedReleaseFixture(version: "2.5.2", sha: hash)))
+        XCTAssertThrowsError(try AppUpdater.verifyAndStageUpdate(zipURL: zip, expectedHex: hash, installedApp: installed,
+                                                                 approvedRelease: approvedReleaseFixture(sha: hash)))
+        // Rejected before archive extraction: wrong architecture, repository, and unbound hash.
+        #if arch(arm64)
+        let wrongArch = "x86_64"
+        #else
+        let wrongArch = "arm64"
+        #endif
+        for release in [
+            approvedReleaseFixture(sha: hash, url: "https://github.com/later0day/tailremote/releases/download/v2.5.3/TailRemote-2.5.3-\(wrongArch).zip"),
+            approvedReleaseFixture(sha: hash, url: "https://github.com/LewisOrton/tailremote/releases/download/v2.5.3/TailRemote-2.5.3-arm64.zip"),
+            approvedReleaseFixture(sha: String(repeating: "b", count: 64))
+        ] {
+            XCTAssertThrowsError(try AppUpdater.verifyAndStageUpdate(zipURL: zip, expectedHex: hash, installedApp: installed, approvedRelease: release))
+        }
+    }
+
+    func testDirectSwapHelperRejectsMissingApprovalAndOldBundle() throws {
+        let target = try createAppBundle(at: fixtureRoot.appendingPathComponent("helper-policy/Installed/TailRemote.app"),
+                                         version: "2.0.0")
+        let stage = fixtureRoot.appendingPathComponent("TailRemote-Update-\(UUID().uuidString)")
+        let next = try createAppBundle(at: stage.appendingPathComponent("TailRemote.app"),
+                                       version: "2.5.3", adHocSign: true)
+        let pid = try exitedPID()
+        XCTAssertThrowsError(try AppUpdater.launchSwapHelper(newAppURL: next, targetAppURL: target, stageDir: stage,
+                                                              pid: pid, relaunchExecutable: "/usr/bin/true"))
+        XCTAssertThrowsError(try AppUpdater.launchSwapHelper(newAppURL: next, targetAppURL: target, stageDir: stage,
+                                                              approvedRelease: nil, pid: pid, relaunchExecutable: "/usr/bin/true"))
+        let oldStage = fixtureRoot.appendingPathComponent("TailRemote-Update-\(UUID().uuidString)")
+        let old = try createAppBundle(at: oldStage.appendingPathComponent("TailRemote.app"),
+                                      version: "2.5.2", adHocSign: true)
+        for release in [approvedReleaseFixture(version: "2.5.2"), approvedReleaseFixture()] {
+            XCTAssertThrowsError(try AppUpdater.launchSwapHelper(newAppURL: old, targetAppURL: target, stageDir: oldStage,
+                                                                  approvedRelease: release, pid: pid, relaunchExecutable: "/usr/bin/true"))
+        }
+        XCTAssertEqual(InstalledAppBundle.validate(appBundleURL: target)?.version, "2.0.0")
+    }
+
+    func testInstallRejectsOldCachedOrWrongPlatformReleaseWithoutDownloading() throws {
+        let target = try createAppBundle(at: fixtureRoot.appendingPathComponent("cache-policy/Installed/TailRemote.app"), version: "2.0.0")
+        let updater = makeTestUpdater(executableURL: target.appendingPathComponent("Contents/MacOS/TailRemote"))
+        let requests = Locked(0)
+        StubUpdaterURLProtocol.installHandler { _, proto in
+            requests.withLock { $0 += 1 }
+            proto.respond(status: 404)
+        }
+        #if arch(arm64)
+        let wrongArch = "x86_64"
+        #else
+        let wrongArch = "arm64"
+        #endif
+        for release in [approvedReleaseFixture(version: "2.5.2"),
+                        approvedReleaseFixture(url: "https://github.com/later0day/tailremote/releases/download/v2.5.3/TailRemote-2.5.3-\(wrongArch).zip")] {
+            updater.install(release: release)
+            guard case .error = updater.state else { return XCTFail("Unapproved cached release must be rejected") }
+            XCTAssertNil(updater.lastAvailableRelease)
+            XCTAssertEqual(requests.value, 0)
+        }
+    }
+
+    func testSwapHelperRechecksApprovedVersionAfterWaitingForExit() throws {
+        let target = try createAppBundle(at: fixtureRoot.appendingPathComponent("wait-policy/Installed/TailRemote.app"), version: "2.0.0")
+        let stage = fixtureRoot.appendingPathComponent("TailRemote-Update-\(UUID().uuidString)")
+        let next = try createAppBundle(at: stage.appendingPathComponent("TailRemote.app"), version: "2.5.3", adHocSign: true)
+        let waiter = Process()
+        waiter.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        waiter.arguments = ["2"]
+        try waiter.run()
+        defer { if waiter.isRunning { waiter.terminate() }; waiter.waitUntilExit() }
+        let helper = try AppUpdater.launchSwapHelper(newAppURL: next, targetAppURL: target, stageDir: stage,
+                                                     approvedRelease: approvedReleaseFixture(),
+                                                     pid: waiter.processIdentifier, relaunchExecutable: "/usr/bin/true")
+        let plistURL = next.appendingPathComponent("Contents/Info.plist")
+        var plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: plistURL), format: nil) as? [String: Any])
+        plist["CFBundleShortVersionString"] = "2.5.2"
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: plistURL)
+        let resign = Process()
+        resign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        resign.arguments = ["--force", "--deep", "--sign", "-", next.path]
+        try resign.run()
+        resign.waitUntilExit()
+        XCTAssertEqual(resign.terminationStatus, 0)
+        helper.waitUntilExit()
+        XCTAssertNotEqual(helper.terminationStatus, 0)
+        XCTAssertEqual(InstalledAppBundle.validate(appBundleURL: target)?.version, "2.0.0")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stage.path))
+    }
+
 }

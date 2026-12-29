@@ -17,6 +17,7 @@ final class HubViewController: NSViewController {
     let titlebarTabsContainer = ThemedView(style: .fill(.labelColor, alpha: 0.06))
     var tailscaleTabBtn: ShareTabButton!
     var directTabBtn: ShareTabButton!
+    var cloudflareTabBtn: ShareTabButton!
     let statusPill = ThemedView(pill: true)
     private let statusDot = HubTheme.makeDot(size: 7, color: .systemGreen)
     let statusLabel = HubTheme.makeLabel("", size: 12, weight: .semibold)
@@ -32,6 +33,7 @@ final class HubViewController: NSViewController {
     let shareCard = HubTheme.makeCard(cornerRadius: 14, hasShadow: true)
     let tailscaleCard = TailscaleShareCard()
     let directCard = DirectShareCard()
+    let cloudflareCard = CloudflareShareCard()
 
     // Devices section
     private let devicesTitleLabel = HubTheme.makeLabel("", size: 12, weight: .semibold, color: .secondaryLabelColor)
@@ -88,7 +90,7 @@ final class HubViewController: NSViewController {
     private func buildHierarchy() {
         rootView.onRefreshShortcut = { [weak self] in
             guard let self else { return }
-            self.model.refreshPeers()
+            self.model.refreshSelectedTab()
         }
 
         // 1. Titlebar (44 pt total: 8 pt top padding + 36 pt bar)
@@ -101,9 +103,10 @@ final class HubViewController: NSViewController {
 
         tailscaleTabBtn = ShareTabButton(title: "Tailscale") { [weak self] in self?.model.shareTab = .tailscale }
         directTabBtn = ShareTabButton(title: "LAN / VPN") { [weak self] in self?.model.shareTab = .direct }
+        cloudflareTabBtn = ShareTabButton(title: "Cloudflare") { [weak self] in self?.model.shareTab = .cloudflare }
         titlebarTabsContainer.layer?.cornerRadius = 8
         titlebarTabsContainer.layer?.cornerCurve = .continuous
-        let tabsStack = HubTheme.makeStack([tailscaleTabBtn.control, directTabBtn.control], orientation: .horizontal, alignment: .centerY, spacing: 2)
+        let tabsStack = HubTheme.makeStack([tailscaleTabBtn.control, directTabBtn.control, cloudflareTabBtn.control], orientation: .horizontal, alignment: .centerY, spacing: 2)
         titlebarTabsContainer.addSubview(tabsStack)
         tabsStack.pinEdges(to: titlebarTabsContainer, inset: 2)
 
@@ -151,7 +154,7 @@ final class HubViewController: NSViewController {
 
         // Share section
         permissionsBanner = PermissionsBanner { [weak self] kind in self?.model.requestPermission(kind) }
-        let shareCardContent = HubTheme.makeStack([tailscaleCard.view, directCard.view], orientation: .vertical, alignment: .width, spacing: 0)
+        let shareCardContent = HubTheme.makeStack([tailscaleCard.view, directCard.view, cloudflareCard.view], orientation: .vertical, alignment: .width, spacing: 0)
         shareCard.addSubview(shareCardContent)
         shareCardContent.pinEdges(to: shareCard, inset: 16)
 
@@ -235,6 +238,8 @@ final class HubViewController: NSViewController {
     }
 
     private func bindCallbacks() {
+        cloudflareCard.copyButton.onClick = { [weak self] in self?.model.copyCloudflareURL() }
+        cloudflareCard.openButton.onClick = { [weak self] in self?.model.openCloudflareURL() }
         tailscaleCard.onCopyLink = { [weak self] in self?.model.copyURL() }
         tailscaleCard.onCopyErrorForAI = { [weak self] in self?.model.copyTroubleshootingForAI(.tailscale) }
 
@@ -273,16 +278,17 @@ final class HubViewController: NSViewController {
         let permissionsReady = state.screenRecording && state.accessibility
 
         // Titlebar tabs & right controls
-        let tsActive = state.remoteURL != nil && state.networkError == nil
-        let dnActive = state.directEnabled && state.directError == nil
+        let tsActive = state.tailscaleOnline
+        let dnActive = state.directOnline
         tailscaleTabBtn.update(selected: state.shareTab == .tailscale, active: tsActive)
         directTabBtn.update(selected: state.shareTab == .direct, active: dnActive)
+        cloudflareTabBtn.update(selected: state.shareTab == .cloudflare, active: state.cloudflare.connected)
         titlebarTabsContainer.isHidden = !permissionsReady
 
-        let online = tsActive || dnActive
+        let online = state.online
         let ready = online && permissionsReady
         statusLabel.stringValue = !online
-            ? lang.t("status.offline")
+            ? lang.t(state.cloudflare.badgeKey)
             : (!permissionsReady
                 ? lang.t("status.setupNeeded")
                 : (state.connections > 0
@@ -301,24 +307,37 @@ final class HubViewController: NSViewController {
             directCard.closePortPopover()
             permissionsBanner.update(state: state, lang: lang)
         } else {
-            let showTailscale = state.shareTab == .tailscale
-            tailscaleCard.view.isHidden = !showTailscale
-            directCard.view.isHidden = showTailscale
-            if showTailscale {
+            tailscaleCard.view.isHidden = state.shareTab != .tailscale
+            directCard.view.isHidden = state.shareTab != .direct
+            cloudflareCard.view.isHidden = state.shareTab != .cloudflare
+            switch state.shareTab {
+            case .tailscale:
                 directCard.closePortPopover()
                 tailscaleCard.update(state: state, lang: lang)
-            } else {
+            case .direct:
                 directCard.update(state: state, lang: lang)
+            case .cloudflare:
+                directCard.closePortPopover()
+                cloudflareCard.update(state: state, lang: lang)
             }
         }
 
         // Devices section
-        devicesTitleLabel.stringValue = lang.t("devices.title")
-        let showSpinner = state.discovering && state.peers.isEmpty
+        let browserMode = state.shareTab == .cloudflare
+        devicesTitleLabel.stringValue = lang.t(browserMode ? "cloudflare.browserAccess" : "devices.title")
+        let showSpinner = !browserMode && state.discovering && state.peers.isEmpty
         devicesSpinner.isHidden = !showSpinner
         if showSpinner { devicesSpinner.startAnimation(nil) } else { devicesSpinner.stopAnimation(nil) }
 
-        if let error = state.discoveryError, state.peers.isEmpty {
+        if browserMode {
+            emptyCard.isHidden = false
+            peersCard.isHidden = true
+            clearPeerRowsIfNeeded()
+            emptyIconView.image = HubTheme.symbolImage("safari", size: 22, weight: .regular)
+            emptyTitleLabel.stringValue = lang.t("cloudflare.browserTitle")
+            emptySubtitleLabel.stringValue = lang.t(state.cloudflare.viewerURL == nil ? "cloudflare.enableHelp" : "cloudflare.browserHelp")
+            emptyAICopyButton.isHidden = true
+        } else if let error = state.discoveryError, state.peers.isEmpty {
             emptyCard.isHidden = false
             peersCard.isHidden = true
             clearPeerRowsIfNeeded()

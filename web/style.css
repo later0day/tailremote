@@ -2024,3 +2024,23 @@ body.touch-mode #viewer:has(#mouseDock:not([hidden]):not(.dock-hidden)) #transfe
     transition-delay: 0s !important;
   }
 }
+
+/* Cloudflare Direct mode: local-management features with no relay
+   equivalent are hidden, not merely disabled. */
+body.cloud-mode #displayMoreButton,
+body.cloud-mode #updateButton,
+body.cloud-mode #addVirtualButton {
+  display: none !important;
+}
+#cloudPassword {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #64748b;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.authCode[hidden], #cloudPassword[hidden], #cloudLogin[hidden] { display: none; }
+#cloudLogin { padding: 10px; border-radius: 8px; cursor: pointer; }

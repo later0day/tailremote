@@ -228,12 +228,13 @@ final class UpdaterMenuTests: XCTestCase {
 
     func manifestJSON(version: String) -> Data {
         let payload: [String: Any] = [
+            "repository": ForkUpdatePolicy.repository, "channel": ForkUpdatePolicy.channel,
             "version": version,
             "notes": "Test release notes",
             "platforms": [
                 "macos": [
                     "version": version,
-                    "url": "https://updates.tailremote.com/downloads/TailRemote-\(version).zip",
+                    "url": "https://github.com/later0day/tailremote/releases/download/v\(version)/TailRemote-\(version)-arm64.zip",
                     "sha256": String(repeating: "a", count: 64),
                 ],
             ],
@@ -333,7 +334,9 @@ final class UpdaterMenuTests: XCTestCase {
         XCTAssertTrue(delegate.mainWindow?.window?.isVisible == true)
         let alert = try XCTUnwrap(NonModalAlert.activeAlert(tag: "update-available"))
         XCTAssertEqual(alert.messageText, AppLanguage.t("update.availableTitle", ["version": version]))
-        XCTAssertEqual(alert.informativeText, "Test release notes")
+        XCTAssertTrue(alert.informativeText.contains("Test release notes"))
+        XCTAssertTrue(alert.informativeText.contains(ForkUpdatePolicy.repository))
+        XCTAssertTrue(alert.informativeText.contains(ForkUpdatePolicy.releaseURL(version: version)!.absoluteString))
         XCTAssertEqual(alert.buttons.map(\.title), [AppLanguage.t("update.now"), AppLanguage.t("update.later")])
         XCTAssertEqual(updater.availableRelease?.version, version)
 
@@ -479,19 +482,21 @@ final class UpdaterMenuTests: XCTestCase {
     }
 
     func testArm64XzOTASelectedOnMacOS14PlusAndFallsBackToZipOnMacOS13() throws {
-        let zipURL = "https://updates.tailremote.com/downloads/TailRemote-2.4.0-arm64.zip"
+        let zipURL = "https://github.com/later0day/tailremote/releases/download/v9.4.0/TailRemote-9.4.0-arm64.zip"
         let zipSha = String(repeating: "a", count: 64)
-        let xzURL = "https://updates.tailremote.com/downloads/TailRemote-2.4.0-arm64.tar.xz"
+        let xzURL = "https://github.com/later0day/tailremote/releases/download/v9.4.0/TailRemote-9.4.0-arm64.tar.xz"
         let xzSha = String(repeating: "b", count: 64)
-        let xzArm64URL = "https://updates.tailremote.com/downloads/TailRemote-2.4.0-arm64-bcj.tar.xz"
+        let xzArm64URL = "https://github.com/later0day/tailremote/releases/download/v9.4.0/TailRemote-9.4.0-arm64-bcj.tar.xz"
         let xzArm64Sha = String(repeating: "c", count: 64)
 
         let arm64OnlyPayload: [String: Any] = [
-            "version": "2.4.0",
+            "repository": ForkUpdatePolicy.repository, "channel": ForkUpdatePolicy.channel,
+            "version": "9.4.0",
             "notes": "Test release notes",
             "platforms": [
                 "macos": [
-                    "version": "2.4.0",
+                    "repository": ForkUpdatePolicy.repository, "channel": ForkUpdatePolicy.channel,
+            "version": "9.4.0",
                     "url": zipURL,
                     "sha256": zipSha,
                     "xzArm64Url": xzArm64URL,
@@ -519,11 +524,13 @@ final class UpdaterMenuTests: XCTestCase {
         XCTAssertEqual(release14.sha256, xzArm64Sha)
 
         let legacyXzPayload: [String: Any] = [
-            "version": "2.4.0",
+            "repository": ForkUpdatePolicy.repository, "channel": ForkUpdatePolicy.channel,
+            "version": "9.4.0",
             "notes": "Test release notes",
             "platforms": [
                 "macos": [
-                    "version": "2.4.0",
+                    "repository": ForkUpdatePolicy.repository, "channel": ForkUpdatePolicy.channel,
+            "version": "9.4.0",
                     "url": zipURL,
                     "sha256": zipSha,
                     "xzUrl": xzURL,

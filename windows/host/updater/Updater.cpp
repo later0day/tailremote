@@ -1,8 +1,11 @@
 #include "Updater.h"
 #include "UpdaterInternal.h"
+#include "UpdateChannel.h"
+#include "UpdateManifest.h"
 #include "HttpClient.h"
 #include "WinFs.h"
 #include <windows.h>
+#include <winhttp.h>
 #include "Json.h"
 #include <algorithm>
 #include <cctype>
@@ -49,6 +52,8 @@ bool pathsEquivalent(const std::wstring& a, const std::wstring& b) {
     return _wcsicmp(na.c_str(), nb.c_str()) == 0;
 }
 
+#include "UpdaterHttp.inc"
+
 } // namespace detail
 
 namespace {
@@ -81,9 +86,9 @@ SemVer parseSemVer(std::string s) {
 
 bool httpGetToString(const std::wstring& url, std::string& body, std::string& error,
                      int connectTimeoutMs = 10000, int recvTimeoutMs = 15000) {
-    return tv::http::getString(url, body, error, L"TailRemote-Updater/1.0",
-                               L"Accept: application/json\r\nCache-Control: no-cache\r\n",
-                               2 * 1024 * 1024, connectTimeoutMs, recvTimeoutMs);
+    (void)connectTimeoutMs;
+    (void)recvTimeoutMs;
+    return detail::getForkManifest(url, body, error);
 }
 
 std::wstring regReadString(HKEY root, const wchar_t* subkey, const wchar_t* valueName) {
@@ -97,9 +102,6 @@ std::wstring regReadString(HKEY root, const wchar_t* subkey, const wchar_t* valu
     return out;
 }
 
-std::string archKeyBase() {
-    return "windows-x64";
-}
 
 } // namespace
 
@@ -170,85 +172,18 @@ CheckResult checkForUpdates(const std::string& resolvedLang, bool manual,
         return res;
     }
 
-    auto platforms = j["platforms"];
-    if (!platforms.isObject()) {
-        res.error = "Manifest missing platforms section";
-        return res;
-    }
-
-    auto trimWS = [](std::string s) {
-        const auto first = s.find_first_not_of(" \t\r\n");
-        if (first == std::string::npos) return std::string{};
-        return s.substr(first, s.find_last_not_of(" \t\r\n") - first + 1);
-    };
-    const std::string topVer = trimWS(j.str("version"));
-
-    const std::string baseKey = archKeyBase();
-    const std::string setupKey = baseKey + "-setup";
-    const bool installed = isInstalledBuild();
-
-    JsonVal plat;
-    bool chosenSetup = false;
-    if (installed && platforms[setupKey].isObject()) {
-        plat = platforms[setupKey];
-        chosenSetup = true;
-    } else if (platforms[baseKey].isObject()) {
-        plat = platforms[baseKey];
-        chosenSetup = false;
-    } else if (platforms[setupKey].isObject()) {
-        plat = platforms[setupKey];
-        chosenSetup = true;
-    } else {
-        if (topVer.empty()) {
-            res.error = "Invalid update manifest";
-            return res;
-        }
-        res.ok = true;
-        return res;
-    }
-
-    std::string remoteVer = trimWS(plat.str("version"));
-    if (remoteVer.empty()) remoteVer = topVer;
-    if (remoteVer.empty()) {
-        res.error = "Invalid update manifest";
-        return res;
-    }
-
+    channel::ManifestPackage package;
+    if (!channel::parseManifest(j, isInstalledBuild(), resolvedLang, package, res.error)) return res;
     res.ok = true;
-    if (!isNewerVersion(remoteVer, res.currentVersion)) {
-        return res;
-    }
-    if (!manual && !skippedVersion.empty() && remoteVer == skippedVersion) {
-        return res;
-    }
-
-    std::vector<std::string> urls;
-    plat["urls"].forEachArray([&](JsonVal u) {
-        if (u.isString()) {
-            auto s = u.str();
-            if (!s.empty()) urls.push_back(std::move(s));
-        }
-    });
-    std::string sha = plat.str("sha256");
-    if (urls.empty() || !detail::isValidSha256Hex(sha)) {
-        res.ok = false;
-        res.error = "Manifest platform entry is incomplete";
-        return res;
-    }
-
-    std::string notes;
-    if (auto i18nNotes = j["notesI18n"]; i18nNotes.isObject()) {
-        if (auto localized = i18nNotes[resolvedLang]; localized.isString())
-            notes = localized.str();
-    }
-    if (notes.empty()) notes = j.str("notes");
+    if (!isNewerVersion(package.version, res.currentVersion)) return res;
+    if (!manual && !skippedVersion.empty() && package.version == skippedVersion) return res;
 
     res.updateAvailable = true;
-    res.info.version = std::move(remoteVer);
-    res.info.notes = std::move(notes);
-    res.info.urls = std::move(urls);
-    res.info.sha256 = detail::toLowerAscii(std::move(sha));
-    res.info.isSetup = chosenSetup;
+    res.info.version = std::move(package.version);
+    res.info.notes = std::move(package.notes);
+    res.info.urls = std::move(package.urls);
+    res.info.sha256 = detail::toLowerAscii(std::move(package.sha256));
+    res.info.isSetup = package.setup;
     return res;
 }
 

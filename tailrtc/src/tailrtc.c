@@ -217,6 +217,10 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     tailrtc_slab_init(&rtc->tx_slab);
 
     atomic_init(&rtc->tailscale_only, rtc->config.tailscale_only ? 1 : 0);
+    atomic_init(&rtc->offer_ready, 0);
+    atomic_init(&rtc->gather_state, TAILRTC_GATHER_IDLE);
+    atomic_init(&rtc->gather_keepalive_at_ms, 0);
+    atomic_init(&rtc->selected_address_family, 0);
     atomic_init(&rtc->srtp, NULL);
     atomic_init(&rtc->peer_max_dc_msg_size, 65536u);
     atomic_init(&rtc->packets_sent, 0);
@@ -234,6 +238,7 @@ tailrtc_t *tailrtc_create(const tailrtc_config_t *config)
     atomic_init(&rtc->ice_connected, 0);
     atomic_init(&rtc->dtls_connected, 0);
     atomic_init(&rtc->dtls_failed, 0);
+    atomic_init(&rtc->failure_reason, TAILRTC_FAILURE_NONE);
     atomic_init(&rtc->disconnected_notified, 0);
     atomic_init(&rtc->desired_min_bps, rtc->config.min_bitrate_bps);
     atomic_init(&rtc->desired_max_bps, rtc->config.max_bitrate_bps);
@@ -441,7 +446,13 @@ void tailrtc_set_bitrate_limits(tailrtc_t *rtc, uint32_t min_bps, uint32_t max_b
     tailrtc_wake_io_thread(rtc);
 }
 
-static int generate_session_answer(const tailrtc_t *rtc,
+void tailrtc_set_ipv6_preference(tailrtc_t *rtc, uint32_t head_start_ms)
+{
+    if (!rtc || rtc->has_offer) return;
+    rtc->ipv6_head_start_ms = head_start_ms > 2000 ? 2000 : head_start_ms;
+}
+
+static int generate_session_answer(tailrtc_t *rtc,
                                    const tailrtc_sdp_offer_t *offer,
                                    int accept_audio,
                                    int accept_application,
@@ -458,9 +469,6 @@ static int generate_session_answer(const tailrtc_t *rtc,
             if (host_ips[i] && inet_pton(AF_INET, host_ips[i], &a4) == 1) {
                 filtered_ips[n++] = host_ips[i];
             }
-        }
-        if (n == 0) {
-            return -1;
         }
         host_ips = filtered_ips;
         host_ip_count = n;
@@ -482,6 +490,14 @@ static int generate_session_answer(const tailrtc_t *rtc,
     ap.local_port = rtc->local_port;
     ap.host_ips = host_ips;
     ap.host_ip_count = host_ip_count;
+    /* Gather is complete before offer publication; cancellation clears its
+     * candidates under the same lock. Never expose a partially written map. */
+    tailrtc_srflx_candidate_t srflx[TAILRTC_MAX_STUN_SERVERS];
+    tailrtc_mutex_lock(&rtc->stats_lock);
+    ap.srflx_count = rtc->srflx_count;
+    memcpy(srflx, rtc->srflx, sizeof(srflx));
+    tailrtc_mutex_unlock(&rtc->stats_lock);
+    ap.srflx = srflx;
     return tailrtc_sdp_generate_answer(&ap, answer_buf, answer_cap);
 }
 
@@ -492,7 +508,7 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
                          char *answer_buf,
                          size_t answer_cap)
 {
-    if (!rtc || !offer_sdp || !host_ips || host_ip_count == 0 || !answer_buf || answer_cap < 256) {
+    if (!rtc || !offer_sdp || (host_ip_count && !host_ips) || !answer_buf || answer_cap < 256) {
         return -1;
     }
     if (rtc->has_offer) {
@@ -639,8 +655,21 @@ int tailrtc_handle_offer(tailrtc_t *rtc,
     rtc->negotiated_h265_profile_id = rtc->offer.h265_profile_id;
     tailrtc_mutex_unlock(&rtc->stats_lock);
 
+    int local_v6 = 0, remote_v6 = 0;
+    for (size_t i = 0; i < host_ip_count; ++i) {
+        struct in6_addr a;
+        if (host_ips[i] && inet_pton(AF_INET6, host_ips[i], &a) == 1 && !IN6_IS_ADDR_V4MAPPED(&a)) local_v6 = 1;
+    }
+    for (size_t i = 0; i < rtc->remote_candidate_count; ++i) {
+        if (tailrtc_peer_is_ipv6(&rtc->remote_candidates[i])) remote_v6 = 1;
+    }
+    rtc->ipv6_prefer_until_ms = rtc->is_dual_stack && local_v6 && remote_v6 &&
+        !tailscale_only ? tailrtc_now_ms() + rtc->ipv6_head_start_ms : 0;
     rtc->has_offer = 1;
-
+    /* A gather may already own the I/O thread. Publish all ICE/DTLS fields
+     * only now, after answer generation and initialization have succeeded. */
+    atomic_store_explicit(&rtc->offer_ready, 1, memory_order_release);
+    tailrtc_wake_io_thread(rtc);
     return tailrtc_transport_start_io(rtc);
 }
 
@@ -651,7 +680,7 @@ int tailrtc_renegotiate_offer(tailrtc_t *rtc,
                               char *answer_buf,
                               size_t answer_cap)
 {
-    if (!rtc || !offer_sdp || !host_ips || host_ip_count == 0 || !answer_buf || answer_cap < 256) {
+    if (!rtc || !offer_sdp || (host_ip_count && !host_ips) || !answer_buf || answer_cap < 256) {
         return -1;
     }
     if (!rtc->has_offer || atomic_load_explicit(&rtc->stop_flag, memory_order_acquire)) {
@@ -736,14 +765,20 @@ void tailrtc_get_stats(tailrtc_t *rtc, tailrtc_stats_t *out)
     out->connected = atomic_load_explicit(&rtc->connected, memory_order_acquire);
     out->ice_connected = atomic_load_explicit(&rtc->ice_connected, memory_order_acquire);
     out->dtls_connected = atomic_load_explicit(&rtc->dtls_connected, memory_order_acquire);
+    out->failure_reason = atomic_load_explicit(&rtc->failure_reason, memory_order_acquire);
+    out->selected_address_family = atomic_load_explicit(&rtc->selected_address_family, memory_order_acquire);
     out->slab_drops = atomic_load_explicit(&rtc->tx_slab.drops, memory_order_relaxed);
     out->negotiated_audio_pt = atomic_load_explicit(&rtc->audio_pt, memory_order_acquire);
     out->audio_enabled = atomic_load_explicit(&rtc->audio_enabled, memory_order_acquire);
     out->audio_stereo = atomic_load_explicit(&rtc->audio_stereo, memory_order_acquire);
-    out->sctp_connected = rtc->sctp ? tailrtc_sctp_is_established(rtc->sctp) : 0;
-    out->datachannel_open = rtc->sctp ? tailrtc_sctp_is_dc_open(rtc->sctp) : 0;
+    if (atomic_load_explicit(&rtc->offer_ready, memory_order_acquire)) {
+        out->sctp_connected = rtc->sctp ? tailrtc_sctp_is_established(rtc->sctp) : 0;
+        out->datachannel_open = rtc->sctp ? tailrtc_sctp_is_dc_open(rtc->sctp) : 0;
+    }
 
     tailrtc_mutex_lock(&rtc->stats_lock);
+    out->ipv4_gather_state = rtc->gather_state;
+    out->ipv4_srflx_count = (unsigned)rtc->srflx_count;
     out->packets_sent = atomic_load_explicit(&rtc->packets_sent, memory_order_relaxed);
     out->bytes_sent = atomic_load_explicit(&rtc->bytes_sent, memory_order_relaxed);
     out->frames_sent = rtc->frames_sent;

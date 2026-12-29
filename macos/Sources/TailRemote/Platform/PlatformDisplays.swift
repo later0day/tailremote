@@ -69,6 +69,8 @@ final class PlatformDisplays {
     private var configuringVirtual = false
     private var settings = Settings()
     var virtualDisplayIDProvider: (() -> CGDirectDisplayID?)?
+    /// Optional resolver for isolated route/negotiation tests.
+    var displayResolver: ((String) -> CGDirectDisplayID?)?
     var displayModeProvider: ((CGDirectDisplayID) -> PlatformDisplayMode?)?
     var applyVirtualHook: ((Int, Int, Bool, Double) async throws -> Double)?
     var removeVirtualHook: (() -> Void)?
@@ -389,6 +391,7 @@ final class PlatformDisplays {
     }
 
     func resolve(_ id: String) -> CGDirectDisplayID? {
+        if let displayResolver { return displayResolver(id) }
         if id == "main" {
             let main = CGMainDisplayID()
             return main != kCGNullDirectDisplay ? main : enumeratedDisplayIDs().first
@@ -524,7 +527,7 @@ final class PlatformDisplays {
         let cgMode = CGDisplayCopyDisplayMode(id)
         let swap = cgMode.map { PlatformDisplayMode.swapsAxes(display: id, mode: $0) } ?? false
         var info: [String: Any] = [
-            "id": key, "name": name ?? (virtual ? "TailRemote Display" : "Display"),
+            "id": key, "name": name.flatMap { $0.isEmpty ? nil : $0 } ?? (virtual ? "TailRemote Display" : "Display"),
             "width": swap ? mode.height : mode.width, "height": swap ? mode.width : mode.height,
             "pixelWidth": swap ? mode.pixelHeight : mode.pixelWidth,
             "pixelHeight": swap ? mode.pixelWidth : mode.pixelHeight, "refreshRate": mode.refreshRate,

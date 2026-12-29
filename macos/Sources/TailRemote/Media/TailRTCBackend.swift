@@ -68,6 +68,11 @@ final class TailRTCSession: @unchecked Sendable {
         set { stateLock.withLock { $0.inputSession = newValue } }
     }
 
+    var cloudLease: CloudflareViewerLease? {
+        get { stateLock.withLock { $0.cloudLease } }
+        set { stateLock.withLock { $0.cloudLease = newValue } }
+    }
+
     var rtc: OpaquePointer?
     private var callbackBox: TailRTCCallbackBox?
     private var callbackBoxPtr: Unmanaged<TailRTCCallbackBox>?
@@ -76,8 +81,11 @@ final class TailRTCSession: @unchecked Sendable {
     @MainActor private var negotiationComplete = false
     @MainActor private var pendingConnectedCallback = false
     @MainActor private var connected = false
+    @MainActor private(set) var connectionFailureCategory: String?
     @MainActor private var negotiatedHostIPs: [String] = []
     @MainActor private var livenessTask: Task<Void, Never>?
+    @MainActor private var stunDNSTask: Task<[IPv4STUNEndpoint], Never>?
+    @MainActor var cloudSTUNResolver: @Sendable () async -> [IPv4STUNEndpoint] = { await IPv4STUNResolver.endpoints() }
     @MainActor private var lastInboundActivityNs: UInt64 = 0
     @MainActor var systemAudioOutput: TailRTCSystemAudioOutput?
     @MainActor var systemAudioCaptureTask: Task<SCStream, Error>?
@@ -107,6 +115,7 @@ final class TailRTCSession: @unchecked Sendable {
 
     struct SessionState: @unchecked Sendable {
         var lastInputActivityNs: UInt64 = 0
+        var cloudLease: CloudflareViewerLease?
         var inputSession: PlatformInputSession?
         var onFrameDropped: (() -> Void)?
         var onKeyframeRequest: (() -> Void)?
@@ -362,6 +371,19 @@ final class TailRTCSession: @unchecked Sendable {
     @MainActor
     private func handleDisconnectedFromC() {
         guard !closed else { return }
+        if let rtc {
+            var st = tailrtc_stats_t()
+            tailrtc_get_stats(rtc, &st)
+            switch st.failure_reason {
+            case Int32(TAILRTC_FAILURE_DTLS.rawValue): connectionFailureCategory = "dtls_failed"
+            case Int32(TAILRTC_FAILURE_CONSENT.rawValue): connectionFailureCategory = "peer_consent_lost"
+            case Int32(TAILRTC_FAILURE_ICE_REJECTED.rawValue): connectionFailureCategory = "ice_consent_rejected"
+            case Int32(TAILRTC_FAILURE_SRTP_INIT.rawValue): connectionFailureCategory = "srtp_initialization_failed"
+            default:
+                connectionFailureCategory = st.ice_connected == 0 ? "candidate_checks_or_udp_unreachable" :
+                    (st.dtls_connected == 0 ? "dtls_handshake_timeout" : "media_feedback_lost")
+            }
+        }
         livenessTask?.cancel()
         livenessTask = nil
         connected = false
@@ -473,12 +495,52 @@ final class TailRTCSession: @unchecked Sendable {
     }
 
     @MainActor
+    private func gatherCloudIPv4() async throws {
+        try Task.checkCancellation()
+        guard !closed, cloudLease?.isValid == true else { throw MediaError("Session authorization expired.") }
+        let resolver = cloudSTUNResolver
+        let task = Task { await resolver() }
+        stunDNSTask = task
+        let servers = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        stunDNSTask = nil
+        try Task.checkCancellation()
+        guard !closed, cloudLease?.isValid == true, let activeRTC = rtc else { throw MediaError("Session closed.") }
+        // DNS failure still allows the IPv6 host path. No private IPv4 host
+        // address is substituted for a failed public mapping.
+        guard !servers.isEmpty else { return }
+        let endpoints = Array(servers.prefix(2))
+        let strings = endpoints.map { strdup($0.address) }
+        defer { strings.forEach { free($0) } }
+        let ips: [UnsafePointer<CChar>?] = strings.map { pointer in pointer.map { UnsafePointer<CChar>($0) } }
+        let ports = endpoints.map(\.port)
+        let rc = ips.withUnsafeBufferPointer { ipBuffer in
+            ports.withUnsafeBufferPointer { portBuffer in
+                tailrtc_start_ipv4_gather(activeRTC, ipBuffer.baseAddress, portBuffer.baseAddress, endpoints.count, 1800)
+            }
+        }
+        guard rc == 0 else { throw MediaError("IPv4 STUN gathering could not start.") }
+        do {
+            while true {
+                try Task.checkCancellation()
+                guard !closed, rtc == activeRTC, cloudLease?.isValid == true else { throw MediaError("Session closed.") }
+                var stats = tailrtc_stats_t()
+                tailrtc_get_stats(activeRTC, &stats)
+                if stats.ipv4_gather_state != TAILRTC_GATHER_PENDING.rawValue { break }
+                try await Task.sleep(nanoseconds: 25_000_000)
+            }
+        } catch {
+            if !closed, rtc == activeRTC { tailrtc_cancel_ipv4_gather(activeRTC) }
+            throw error
+        }
+    }
+
+    @MainActor
     func negotiateOffer(
         _ options: MediaTransportOfferOptions,
         onNegotiated: ((CaptureLimits) async throws -> Void)?
     ) async throws -> MediaTransportAnswerResult {
         guard !closed, let rtc else { throw MediaError("Session closed.") }
-        guard !options.hostIPs.isEmpty else {
+        guard options.cloudDirect || !options.hostIPs.isEmpty else {
             throw MediaError("No host IP available for TailRTC negotiation.")
         }
 
@@ -501,6 +563,18 @@ final class TailRTCSession: @unchecked Sendable {
         tailrtc_set_preferred_codec(rtc, wantHEVC ? "H265" : "H264")
         tailrtc_set_prefer_h265_main10(rtc, options.hdr && wantHEVC ? 1 : 0)
         tailrtc_set_tailscale_only(rtc, options.direct ? 0 : 1)
+        if options.cloudDirect {
+            tailrtc_set_ipv6_preference(rtc, 1200)
+            try await gatherCloudIPv4()
+            try Task.checkCancellation()
+            guard !closed, self.rtc == rtc, cloudLease?.isValid == true else { throw MediaError("Session closed.") }
+            var gathered = tailrtc_stats_t()
+            tailrtc_get_stats(rtc, &gathered)
+            if options.hostIPs.isEmpty && gathered.ipv4_srflx_count == 0 {
+                let stage = gathered.ipv4_gather_state == TAILRTC_GATHER_IDLE.rawValue ? "DNS resolution failed" : "no public STUN mapping"
+                throw PlatformError("Direct connection unavailable: no usable public IPv6; IPv4 gathering failed (\(stage)). No relay is configured.", status: 503)
+            }
+        }
         if let fixedBps {
             tailrtc_set_bitrate_limits(rtc, UInt32(fixedBps), UInt32(fixedBps))
         } else {
@@ -580,7 +654,7 @@ final class TailRTCSession: @unchecked Sendable {
 
     @MainActor
     func renegotiateAudio(offerSDP: String) async throws -> String? {
-        guard !closed, negotiationComplete, let activeRTC = rtc, !negotiatedHostIPs.isEmpty else {
+        guard !closed, negotiationComplete, let activeRTC = rtc else {
             return nil
         }
 
@@ -634,7 +708,7 @@ final class TailRTCSession: @unchecked Sendable {
     @MainActor
     @discardableResult
     func sendDataChannelText(_ text: String) -> Bool {
-        guard !closed, let activeRTC = rtc else { return false }
+        guard !closed, cloudLease?.isValid != false, let activeRTC = rtc else { return false }
         let utf8 = Array(text.utf8)
         if utf8.isEmpty {
             return tailrtc_send_datachannel(activeRTC, "", 0) == 0
@@ -649,7 +723,7 @@ final class TailRTCSession: @unchecked Sendable {
     @MainActor
     @discardableResult
     func sendDataChannelBinary(_ data: Data) -> Bool {
-        guard !closed, let activeRTC = rtc else { return false }
+        guard !closed, cloudLease?.isValid != false, let activeRTC = rtc else { return false }
         if data.isEmpty {
             return tailrtc_send_datachannel_binary(activeRTC, nil, 0) == 0
         }
@@ -746,6 +820,8 @@ final class TailRTCSession: @unchecked Sendable {
     func close() {
         guard !closed else { return }
         closed = true
+        stunDNSTask?.cancel()
+        stunDNSTask = nil
         inputSession?.stop()
         inputSession = nil
         livenessTask?.cancel()

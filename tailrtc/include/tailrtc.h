@@ -15,6 +15,14 @@ typedef enum {
     TAILRTC_CODEC_H265 = 1
 } tailrtc_video_codec_t;
 
+typedef enum {
+    TAILRTC_FAILURE_NONE = 0,
+    TAILRTC_FAILURE_DTLS = 1,
+    TAILRTC_FAILURE_CONSENT = 2,
+    TAILRTC_FAILURE_ICE_REJECTED = 3,
+    TAILRTC_FAILURE_SRTP_INIT = 4
+} tailrtc_failure_reason_t;
+
 typedef struct tailrtc_config_s {
     void *user_data;
     void (*on_connected)(void *user_data);
@@ -48,6 +56,10 @@ typedef struct tailrtc_stats_s {
     int connected;
     int ice_connected;
     int dtls_connected;
+    int failure_reason; /* tailrtc_failure_reason_t */
+    int ipv4_gather_state; /* tailrtc_gather_state_t; no addresses or credentials */
+    unsigned ipv4_srflx_count;
+    int selected_address_family; /* 0 = none, 4 = IPv4, 6 = IPv6 */
     uint64_t packets_sent;
     uint64_t bytes_sent;
     uint64_t frames_sent;
@@ -78,6 +90,28 @@ typedef struct tailrtc_stats_s {
     char negotiated_fmtp[128];
     int negotiated_h265_profile_id;
 } tailrtc_stats_t;
+
+typedef enum {
+    TAILRTC_GATHER_IDLE = 0,
+    TAILRTC_GATHER_PENDING = 1,
+    TAILRTC_GATHER_COMPLETE = 2,
+    TAILRTC_GATHER_TIMED_OUT = 3,
+    TAILRTC_GATHER_CANCELLED = 4
+} tailrtc_gather_state_t;
+
+/* Before handle_offer(), on a direct session only. Numeric IPv4 STUN endpoints
+ * (at most two) are resolved by the caller. Binding requests use the media UDP
+ * socket; only matching source + random transaction responses can add srflx.
+ * Non-blocking; poll get_stats(). Destroy/cancel joins/stops all gather work.
+ * No credentials are sent. Timeout is clamped to 100..2000 ms. */
+int tailrtc_start_ipv4_gather(tailrtc_t *rtc, const char *const *server_ips,
+                             const uint16_t *server_ports, size_t server_count,
+                             uint32_t timeout_ms);
+void tailrtc_cancel_ipv4_gather(tailrtc_t *rtc);
+
+/* Direct-only, pre-offer IPv6 check head start, clamped to 2000 ms. Activated
+ * only with local and remote IPv6 candidates; IPv4-only offers have no delay. */
+void tailrtc_set_ipv6_preference(tailrtc_t *rtc, uint32_t head_start_ms);
 
 /*
  * Creates a TailRTC session: binds a non-blocking ephemeral UDP socket,

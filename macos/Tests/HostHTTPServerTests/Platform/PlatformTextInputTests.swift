@@ -5,6 +5,63 @@ import XCTest
 
 @MainActor
 final class PlatformTextInputTests: XCTestCase {
+    func testRevokeAfterFirstTextKeyUpStopsRemainingASCIIAndUnicode() {
+        for text in ["abcdef", "中😀文"] {
+            let lease = CloudflareViewerLease(expiresAt: Date().timeIntervalSince1970 * 1000 + 60_000, ttlMs: 60_000)
+            var events: [CGEventType] = []
+            let input = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 100, height: 100)) { event in
+                events.append(event.type)
+                if event.type == .keyUp { lease.revoke() }
+            }
+            input.cloudLease = lease
+            input.handleDirect(Self.makeTextFrame(text))
+            XCTAssertEqual(events, [.keyDown, .keyUp])
+            input.stopAndDrain()
+        }
+    }
+
+    func testStopDuringTextKeyDownStillPostsPairedKeyUp() {
+        var events: [CGEventType] = []
+        var input: PlatformInputSession!
+        input = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 100, height: 100)) { event in
+            events.append(event.type)
+            if event.type == .keyDown { input.stop() }
+        }
+        input.handleDirect(Self.makeTextFrame("abc"))
+        XCTAssertEqual(events, [.keyDown, .keyUp])
+        input.stopAndDrain()
+    }
+
+    func testSecureTextRechecksLeaseAfterEachAcknowledgedHelperCharacter() {
+        let lease = CloudflareViewerLease(expiresAt: Date().timeIntervalSince1970 * 1000 + 60_000, ttlMs: 60_000)
+        let input = PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 100, height: 100)) { _ in
+            XCTFail("secure text must not fall back to real/local input")
+        }
+        var events: [CGEventType] = [], dispatched: [String] = [], releases = 0
+        var daemonSessions: [String: PlatformInputSession] = [:]
+        input.cloudLease = lease
+        input.isSecureEventInputEnabled = { true }
+        input.forwardPrivilegedInput = { _, _, _, _ in XCTFail("no bulk helper forwarding"); return false }
+        input.forwardPrivilegedText = { id, display, payload in
+            if case .text(let text) = BinaryInputFrame.decode(payload) { dispatched.append(text) }
+            PrivilegedInputDaemon.dispatchSessionFrame(sessions: &daemonSessions, sessionKey: id,
+                displayID: display, payloadData: payload, makeSession: { _ in
+                    PlatformInputSession(bounds: CGRect(x: 0, y: 0, width: 100, height: 100)) { event in
+                        events.append(event.type)
+                        if event.type == .keyUp { lease.revoke() }
+                    }
+                })
+            return true // daemon ACK occurs only after this real dispatch
+        }
+        input.releasePrivilegedInput = { id in releases += 1; daemonSessions.removeValue(forKey: id)?.stopAndDrain() }
+        input.handle(Self.makeTextFrame("a中😀"))
+        XCTAssertEqual(dispatched, ["a"])
+        XCTAssertEqual(events, [.keyDown, .keyUp])
+        XCTAssertEqual(releases, 1)
+        XCTAssertTrue(daemonSessions.isEmpty)
+        input.stopAndDrain()
+    }
+
     private static func unicodeString(from event: CGEvent) -> String {
         var actualLength = 0
         var buffer = [UniChar](repeating: 0, count: 8)

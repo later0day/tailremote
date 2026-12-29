@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readFile, mkdtemp, rm } from 'node:fs/promises';
+import { readFile, mkdtemp, rm, access } from 'node:fs/promises';
 import { accessSync, constants } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { once, EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +24,85 @@ function findChrome() {
   throw new Error('Chromium not found; set WEB_E2E_CHROME');
 }
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Register synchronously after spawn. Neither promise rejects before a caller
+// attaches a handler, and an error is not mistaken for stdio having closed.
+function observeChild(proc) {
+  let closed = false;
+  let resolveClose, resolveFailure;
+  const errors = [];
+  const close = new Promise((resolve) => { resolveClose = resolve; });
+  const failure = new Promise((resolve) => { resolveFailure = resolve; });
+  proc.on('error', (error) => {
+    errors.push(error);
+    resolveFailure({ error });
+  });
+  proc.once('close', (code, signal) => {
+    closed = true;
+    resolveClose({ code, signal });
+    resolveFailure({ code, signal });
+  });
+  return { close, failure, errors, isClosed: () => closed };
+}
+
+async function bounded(promise, milliseconds) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise.then((value) => ({ completed: true, value })),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ completed: false }), milliseconds);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function cleanupBrowser({ proc, child, server, profile, ws,
+  terminateMs = 2000, killMs = 1000, serverCloseMs = 1000, removeProfile = rm }) {
+  const errors = [];
+  try {
+    try { ws?.close(); } catch (error) { errors.push(error); }
+    if (!child.isClosed()) {
+      try { proc.kill('SIGTERM'); } catch (error) { errors.push(error); }
+      if (!(await bounded(child.close, terminateMs)).completed) {
+        errors.push(new Error('Chrome close timed out after SIGTERM'));
+        // Only this spawn's child; never signal a process group/user Chrome.
+        try { proc.kill('SIGKILL'); } catch (error) { errors.push(error); }
+        if (!(await bounded(child.close, killMs)).completed) {
+          errors.push(new Error('Chrome stdio close timed out after SIGKILL'));
+          // A stuck inherited pipe must not make subsequent cleanup await it.
+          for (const stream of proc.stdio || []) {
+            try { stream?.destroy(); } catch (error) { errors.push(error); }
+          }
+        }
+      }
+    }
+  } catch (error) {
+    errors.push(error);
+  } finally {
+    try {
+      server.closeAllConnections();
+      const closing = new Promise((resolve) => {
+        server.close((error) => resolve({ error }));
+      });
+      const result = await bounded(closing, serverCloseMs);
+      if (!result.completed) throw new Error('Fixture server close timed out');
+      if (result.value.error) throw result.value.error;
+    } catch (error) {
+      errors.push(error);
+    } finally {
+      try {
+        await removeProfile(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+  }
+  errors.push(...child.errors);
+  if (errors.length) throw new AggregateError(errors, 'Browser fixture cleanup failed');
+}
 
 function installPeer() {
   const originalFetch = window.fetch.bind(window);
@@ -101,15 +181,23 @@ async function startServer() {
   return server;
 }
 
-async function connectCdp(proc) {
+async function connectCdp(proc, child) {
   const address = await new Promise((resolve, reject) => {
     let stderr = '';
-    const timer = setTimeout(() => reject(new Error('Chrome startup timeout')), 15000);
-    proc.once('error', reject);
-    proc.stderr.on('data', (data) => {
+    const finish = (error, value) => {
+      clearTimeout(timer);
+      proc.stderr.removeListener('data', onData);
+      if (error) reject(error); else resolve(value);
+    };
+    const timer = setTimeout(() => finish(new Error('Chrome startup timeout')), 15000);
+    const onData = (data) => {
       stderr += data;
       const match = stderr.match(/DevTools listening on (ws:\/\/\S+)/);
-      if (match) { clearTimeout(timer); resolve(match[1]); }
+      if (match) finish(null, match[1]);
+    };
+    proc.stderr.on('data', onData);
+    child.failure.then(({ error }) => {
+      finish(error || new Error('Chrome closed before DevTools startup'));
     });
   });
   const browserPort = new URL(address).port;
@@ -165,9 +253,10 @@ test('real DataChannel loss recovers input while RTP stays connected', { timeout
   const proc = spawn(chrome, ['--headless=new', '--disable-gpu', '--no-first-run',
     '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required',
     '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = observeChild(proc);
   let cdp;
   try {
-    cdp = await connectCdp(proc);
+    cdp = await connectCdp(proc, child);
     await cdp.send('Page.enable');
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `(${installPeer.toString()})()` });
     await cdp.send('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/` });
@@ -297,12 +386,147 @@ test('real DataChannel loss recovers input while RTP stays connected', { timeout
       ]);
     });
   } finally {
-    cdp?.ws.close();
-    const exited = once(proc, 'exit');
-    proc.kill('SIGTERM');
-    await exited;
+    await cleanupBrowser({ proc, child, server, profile, ws: cdp?.ws });
+  }
+});
+
+async function cleanupFixture() {
+  const server = http.createServer((req, res) => res.end('owned fixture'));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const profile = await mkdtemp(path.join(tmpdir(), 'tailremote-cleanup-'));
+  return { server, profile };
+}
+
+async function cleanupOutcome(resources) {
+  const result = await bounded(cleanupBrowser(resources).then(
+    () => ({ ok: true }), (error) => ({ error })), 2500);
+  assert.equal(result.completed, true, 'cleanup must finish independently of the main test timeout');
+  return result.value;
+}
+
+async function assertResourcesGone({ server, profile }) {
+  assert.equal(server.listening, false);
+  await assert.rejects(access(profile), { code: 'ENOENT' });
+}
+
+// Last-resort disposal for a failing fault regression, not an alternate
+// implementation of the tested shutdown ladder.
+async function disposeFaultFixture({ server, profile }, proc, child) {
+  if (proc && !child.isClosed()) proc.kill('SIGKILL');
+  if (server.listening) {
     server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
-    await rm(profile, { recursive: true, force: true });
+    server.close();
+  }
+  await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+test('browser cleanup: early close is cached before CDP and finally', { timeout: 5000 }, async () => {
+  const fixture = await cleanupFixture();
+  const proc = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = observeChild(proc);
+  try {
+    assert.equal((await bounded(child.close, 1500)).completed, true);
+    await assert.rejects(connectCdp(proc, child), /closed before DevTools/);
+    assert.deepEqual(await cleanupOutcome({ ...fixture, proc, child }), { ok: true });
+    await assertResourcesGone(fixture);
+  } finally {
+    await disposeFaultFixture(fixture, proc, child);
+  }
+});
+
+test('browser cleanup: early spawn error is observed and resources still close', { timeout: 5000 }, async () => {
+  const fixture = await cleanupFixture();
+  const proc = spawn(path.join(fixture.profile, 'nonexistent-chrome'), [], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = observeChild(proc);
+  try {
+    assert.equal((await bounded(child.close, 1500)).completed, true);
+    assert.equal(child.errors[0]?.code, 'ENOENT');
+    await assert.rejects(connectCdp(proc, child), { code: 'ENOENT' });
+    assert.ok((await cleanupOutcome({ ...fixture, proc, child })).error instanceof AggregateError);
+    await assertResourcesGone(fixture);
+  } finally {
+    await disposeFaultFixture(fixture, proc, child);
+  }
+});
+
+test('browser cleanup: unresponsive own child is killed and timeout is a failure', { timeout: 5000 }, async () => {
+  const fixture = await cleanupFixture();
+  const proc = spawn(process.execPath, ['-e',
+    'process.on("SIGTERM",()=>{});process.stdout.write("ready");setInterval(()=>{},1000)'],
+    { stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = observeChild(proc);
+  try {
+    assert.equal((await bounded(once(proc.stdout, 'data'), 1500)).completed, true);
+    const result = await cleanupOutcome({ ...fixture, proc, child, terminateMs: 25 });
+    assert.ok(result.error instanceof AggregateError);
+    assert.ok(result.error.errors.some((error) => /after SIGTERM/.test(error.message)));
+    assert.equal(child.isClosed(), true);
+    assert.equal(proc.signalCode, 'SIGKILL');
+    await assertResourcesGone(fixture);
+  } finally {
+    await disposeFaultFixture(fixture, proc, child);
+  }
+});
+
+test('browser cleanup: exit without stdio close has its own deadline', { timeout: 5000 }, async () => {
+  const fixture = await cleanupFixture();
+  const proc = new EventEmitter();
+  proc.stdio = [new PassThrough(), new PassThrough(), new PassThrough()];
+  const signals = [];
+  proc.kill = (signal) => { signals.push(signal); return false; };
+  const child = observeChild(proc);
+  proc.exitCode = 0;
+  proc.emit('exit', 0, null); // deliberately not 'close'
+  try {
+    const result = await cleanupOutcome({ ...fixture, proc, child, terminateMs: 15, killMs: 15 });
+    assert.ok(result.error instanceof AggregateError);
+    assert.ok(result.error.errors.some((error) => /stdio close timed out/.test(error.message)));
+    assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
+    assert.ok(proc.stdio.every((stream) => stream.destroyed));
+    await assertResourcesGone(fixture);
+  } finally {
+    await disposeFaultFixture(fixture);
+  }
+});
+
+test('browser cleanup: server close error does not skip profile removal', { timeout: 5000 }, async () => {
+  const fixture = await cleanupFixture();
+  const proc = new EventEmitter();
+  const child = observeChild(proc);
+  proc.emit('close', 0, null);
+  const close = fixture.server.close.bind(fixture.server);
+  fixture.server.close = (callback) => close(() => callback(new Error('fixture server close error')));
+  try {
+    const result = await cleanupOutcome({ ...fixture, proc, child });
+    assert.ok(result.error instanceof AggregateError);
+    assert.ok(result.error.errors.some((error) => error.message === 'fixture server close error'));
+    await assertResourcesGone(fixture);
+  } finally {
+    await disposeFaultFixture(fixture);
+  }
+});
+
+test('browser cleanup: persistent profile removal failure is not swallowed', { timeout: 5000 }, async () => {
+  const fixture = await cleanupFixture();
+  const proc = new EventEmitter();
+  const child = observeChild(proc);
+  proc.emit('close', 0, null);
+  let attempted = false;
+  try {
+    const result = await cleanupOutcome({ ...fixture, proc, child,
+      removeProfile: async (profile, options) => {
+        attempted = true;
+        assert.equal(profile, fixture.profile);
+        assert.deepEqual(options, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        throw Object.assign(new Error('persistent fixture removal failure'), { code: 'ENOTEMPTY' });
+      } });
+    assert.equal(attempted, true);
+    assert.ok(result.error instanceof AggregateError);
+    assert.ok(result.error.errors.some((error) => error.code === 'ENOTEMPTY'));
+    assert.equal(fixture.server.listening, false);
+    await access(fixture.profile);
+  } finally {
+    await disposeFaultFixture(fixture);
   }
 });

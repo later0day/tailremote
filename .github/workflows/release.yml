@@ -25,7 +25,7 @@ on:
           - signpath
         default: external
       publish_cloudflare:
-        description: 'Upload fallback binaries to Cloudflare R2'
+        description: 'Upload optional fork binary mirror (not an updater fallback)'
         type: boolean
         default: true
       draft:
@@ -55,7 +55,8 @@ jobs:
       draft: ${{ steps.v.outputs.draft }}
       publish_cloudflare: ${{ steps.v.outputs.publish_cloudflare }}
     steps:
-      - id: v
+      - name: Resolve fork release metadata
+        id: v
         shell: bash
         env:
           INPUT_VERSION: ${{ inputs.version }}
@@ -93,6 +94,21 @@ jobs:
             fi
           fi
           VERSION="${RAW#v}"
+          # Validate before builds or any release/tag write, rather than only
+          # discovering an ineligible channel/version at manifest generation.
+          if [[ "$POLICY" == "release-signing" ]]; then
+            python3 - "$VERSION" "$GITHUB_REPOSITORY" <<'PY'
+          import re, sys
+          version, repository = sys.argv[1:]
+          if repository != 'later0day/tailremote':
+              raise SystemExit('Release channel must be later0day/tailremote')
+          if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version):
+              raise SystemExit('Fork release requires a stable version >=2.5.3')
+          parts = tuple(map(int, version.split('.')))
+          if min(parts) < 0 or max(parts) > 2147483647 or parts < (2, 5, 3):
+              raise SystemExit('Fork release requires a stable version >=2.5.3')
+          PY
+          fi
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
           echo "signing_policy=${POLICY}" >> "$GITHUB_OUTPUT"
@@ -280,11 +296,21 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      - name: Resolve Mbed TLS MSVC cache identity
+        id: msvc
+        shell: pwsh
+        run: |
+          $identity = & ./tailrtc/scripts/build_mbedtls_min.ps1 -Architecture x64 -ToolchainCacheKeyOnly
+          if ($identity -notmatch '^msvc-[0-9.]+-v[0-9]+-[0-9.]+-[a-f0-9]{64}$') {
+            throw 'Missing actual MSVC identity; refusing to restore a shared LTCG cache'
+          }
+          "cache_key=$identity" >> $env:GITHUB_OUTPUT
+
       - name: Cache Mbed TLS (Windows x64)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: tailrtc/.deps/mbedtls-min
-          key: mbedtls-win-x64-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.ps1', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/cng_alt/**') }}
+          key: mbedtls-win-x64-${{ steps.msvc.outputs.cache_key }}-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.ps1', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/cng_alt/**') }}
 
       - name: Install esbuild for AST web minification
         shell: pwsh
@@ -591,16 +617,54 @@ jobs:
               exit 1
             fi
           fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            IS_DRAFT=$(gh release view "$TAG" --json isDraft --jq .isDraft)
-            if [[ "$IS_DRAFT" != "true" ]]; then
+          # Check the remote tag before either release branch. --target only
+          # creates a missing tag; it never validates an existing one.
+          TAG_REF="refs/tags/${TAG}"
+          git check-ref-format "$TAG_REF"
+          TAG_EXISTS=false
+          if git ls-remote --exit-code --tags origin "$TAG_REF" > remote-tag.txt; then
+            TAG_EXISTS=true
+            # FETCH_HEAD is local to this checkout. Do not move/create local or
+            # remote tags; ^{commit} also rejects tags that do not peel to a commit.
+            git fetch --no-tags origin "$TAG_REF"
+            TAG_SHA=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+            if [[ "$TAG_SHA" != "$GITHUB_SHA" ]]; then
+              echo "::error::Release tag ${TAG} points to $TAG_SHA; expected $GITHUB_SHA."
+              exit 1
+            fi
+          else
+            TAG_STATUS=$?
+            if [[ "$TAG_STATUS" != 2 ]]; then
+              echo "::error::Cannot determine remote tag ${TAG}; refusing release."
+              exit 1
+            fi
+          fi
+          # Listing all pages distinguishes absence from API/auth/read failures.
+          # Do not turn a failed 'gh release view' into permission to create.
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases" > release-state.json
+          RELEASE_STATE=$(python3 - "$TAG" <<'PY'
+          import json, sys
+          with open('release-state.json') as f:
+              pages = json.load(f)
+          if not isinstance(pages, list) or not pages or any(not isinstance(p, list) for p in pages):
+              sys.exit('::error::Unknown release response; refusing release.')
+          releases = [r for page in pages for r in page]
+          if any(not isinstance(r, dict) or not isinstance(r.get('tag_name'), str)
+                 or type(r.get('draft')) is not bool for r in releases):
+              sys.exit('::error::Unknown release metadata; refusing release.')
+          matches = [r for r in releases if r['tag_name'] == sys.argv[1]]
+          if len(matches) > 1:
+              sys.exit('::error::Ambiguous release metadata; refusing release.')
+          print('absent' if not matches else 'draft' if matches[0]['draft'] else 'published')
+          PY
+          )
+          if [[ "$RELEASE_STATE" != "absent" ]]; then
+            if [[ "$RELEASE_STATE" != "draft" ]]; then
               echo "::error::Refusing to overwrite assets on published release $TAG"
               exit 1
             fi
-            git fetch origin "refs/tags/${TAG}:refs/tags/${TAG}"
-            TAG_SHA=$(git rev-parse "${TAG}^{commit}")
-            if [[ "$TAG_SHA" != "$GITHUB_SHA" ]]; then
-              echo "::error::Release tag ${TAG} points to $TAG_SHA; expected $GITHUB_SHA."
+            if [[ "$TAG_EXISTS" != "true" ]]; then
+              echo "::error::Existing draft has no verifiable remote tag ${TAG}; refusing asset replacement."
               exit 1
             fi
             gh release upload "$TAG" release-artifacts/* latest-aliases/* --clobber
@@ -625,7 +689,7 @@ jobs:
             release-artifacts/tailremote_*.deb
             release-artifacts/SHA256SUMS.txt
 
-      - name: Generate updates.tailremote.com latest.json manifest
+      - name: Generate fork latest.json manifest
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -658,11 +722,11 @@ jobs:
           if (problems.length) { console.error('latest.json cross-check failed:\n' + problems.join('\n')); process.exit(1); }
           console.log(`latest.json cross-check OK (${Object.keys(manifest.platforms).length} platforms)`);
           EOF
-          # Attach the manifest to the GitHub release so updates.tailremote.com
-          # can be repointed/proxied from a signed, attested source of truth.
+          # The fork updater reads this repository's GitHub latest-release
+          # asset directly; no official update domain or CDN fallback is used.
           gh release upload "$TAG" release-artifacts/latest.json --clobber
 
-      - name: Upload fallback binaries to Cloudflare R2 (if configured)
+      - name: Upload optional fork binary mirror to Cloudflare R2
         if: needs.meta.outputs.publish_cloudflare == 'true' && needs.meta.outputs.windows_signing == 'signpath'
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}

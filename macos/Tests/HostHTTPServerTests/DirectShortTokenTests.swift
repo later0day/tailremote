@@ -5,6 +5,22 @@ import XCTest
 @testable import TailRemote
 
 final class DirectShortTokenTests: XCTestCase {
+    func testCloudOnlyStartupSuppressesAutomaticLANButPreservesExplicitSettings() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("TailRemote-cloud-only-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("settings.json")
+        try CloudflareRelayConfig.save(.init(enabled: true, workerURL: "https://relay.example"), to: file)
+        XCTAssertFalse(SettingsStore.loadDirectNetwork(from: file, tailscaleInstalled: { false }).enabled)
+        XCTAssertFalse(SettingsStore.loadDirectNetwork(from: file, tailscaleInstalled: { true }).enabled)
+        let explicit = DirectNetworkConfig(enabled: true, port: 7444, token: "A3K9M7")
+        try SettingsStore.saveDirectNetwork(explicit, to: file)
+        XCTAssertEqual(SettingsStore.loadDirectNetwork(from: file, tailscaleInstalled: { false }), explicit)
+        try SettingsStore.update(at: file) { $0.removeValue(forKey: "directNetwork") }
+        try CloudflareRelayConfig.save(.disabled, to: file)
+        XCTAssertTrue(SettingsStore.loadDirectNetwork(from: file, tailscaleInstalled: { false }).enabled,
+                      "the existing standalone LAN default is preserved outside Cloudflare mode")
+    }
     private var root: URL!
     private var server: HostHTTPServer!
     private var runTask: Task<Void, Error>!

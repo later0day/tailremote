@@ -13,6 +13,7 @@ struct MediaTransportOfferOptions {
     var audio: Bool = false
     var hostIPs: [String]
     var direct: Bool = false
+    var cloudDirect: Bool = false
     var fixedBenchmarkBitrateBps: Int? = nil
 }
 
@@ -33,8 +34,12 @@ struct MediaTransportSessionSnapshot {
 
 @MainActor
 final class MediaEngine {
+    typealias OfferNegotiator = @MainActor (TailRTCSession, MediaTransportOfferOptions,
+        ((CaptureLimits) async throws -> Void)?) async throws -> MediaTransportAnswerResult
     private let backend: TailRTCBackend
+    private let offerNegotiator: OfferNegotiator
     private var sessions: [String: ActiveSession] = [:]
+    private var cloudLeases: [String: CloudflareViewerLease] = [:]
     private var activity: NSObjectProtocol?
     private nonisolated(unsafe) var screenWakeObserver: NSObjectProtocol?
     private nonisolated(unsafe) var displayReconfigRegistered = false
@@ -145,8 +150,11 @@ final class MediaEngine {
         }
     }
 
-    init(backend: TailRTCBackend = TailRTCBackend(useSystemAudioCapture: true)) {
+    init(backend: TailRTCBackend = TailRTCBackend(useSystemAudioCapture: true), offerNegotiator: OfferNegotiator? = nil) {
         self.backend = backend
+        self.offerNegotiator = offerNegotiator ?? { transport, options, prepared in
+            try await transport.negotiateOffer(options, onNegotiated: prepared)
+        }
     }
 
     var supportedCodecs: [String] { backend.supportedCodecs }
@@ -193,6 +201,43 @@ final class MediaEngine {
         for id in ids { close(sessionID: id) }
     }
 
+    func installCloudLease(viewerId: String, lease: CloudflareViewerLease) -> Bool {
+        guard lease.isValid else { return false }
+        cloudLeases[CloudflareRelayRouter.ownerKey(viewerId: viewerId)] = lease
+        return true
+    }
+
+    func hasCloudLease(viewerId: String, lease: CloudflareViewerLease) -> Bool {
+        cloudLeases[CloudflareRelayRouter.ownerKey(viewerId: viewerId)] === lease && lease.isValid
+    }
+
+    @discardableResult
+    func revokeCloudViewer(_ viewerId: String, matching lease: CloudflareViewerLease? = nil) -> Bool {
+        let owner = CloudflareRelayRouter.ownerKey(viewerId: viewerId)
+        // A late request from an old connection cannot revoke a new lease.
+        if let lease, cloudLeases[owner] !== lease { return true }
+        cloudLeases.removeValue(forKey: owner)?.revoke()
+        let ids = sessions.compactMap { $0.value.ownerClientIP == owner ? $0.key : nil }
+        for id in ids { close(sessionID: id) }
+        return !sessions.values.contains { $0.ownerClientIP == owner }
+    }
+
+    func closeCloudRequest(sessionID: String, viewerId: String, lease: CloudflareViewerLease) {
+        guard let session = sessions[sessionID],
+              session.ownerClientIP == CloudflareRelayRouter.ownerKey(viewerId: viewerId),
+              session.cloudLease === lease else { return }
+        close(sessionID: sessionID)
+    }
+
+    func endCloudViewers() {
+        for lease in cloudLeases.values { lease.revoke() }
+        cloudLeases.removeAll()
+        let ids = sessions.compactMap { id, session in
+            session.ownerClientIP?.hasPrefix("cf:") == true ? id : nil
+        }
+        for id in ids { close(sessionID: id) }
+    }
+
     func endViewers(address: String?) {
         guard let address else { return }
         for (id, session) in sessions where session.viewer?.TailscaleIPs?.contains(address) == true {
@@ -218,9 +263,23 @@ final class MediaEngine {
     }
 
     func answer(sdp: String, displayID: CGDirectDisplayID, fps: Int, maxBitrateMbps: Int? = nil, showCursor: Bool = false, codec: String?,
-                preferredCodec: String? = nil, hdr: Bool = false, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, ownerClientIP: String? = nil, switchDirection: Bool, clientID: String? = nil, trace: Bool = false) async throws -> (sessionID: String, sdp: String) {
-        let id = UUID().uuidString
+                preferredCodec: String? = nil, hdr: Bool = false, hevcLevel: Int? = nil, maxCaptureSize: (width: Int, height: Int)? = nil, audio: Bool, hostIPs: [String], viewer: TSAccess.Node?, direct: Bool = false, ownerClientIP: String? = nil, switchDirection: Bool, clientID: String? = nil, trace: Bool = false, cloudSessionID: String? = nil) async throws -> (sessionID: String, sdp: String) {
+        let cloudLease: CloudflareViewerLease?
+        if let ownerClientIP, ownerClientIP.hasPrefix("cf:") {
+            guard let lease = cloudLeases[ownerClientIP], lease.isValid, !Task.isCancelled else {
+                throw PlatformError("Viewer authorization expired.", status: 401)
+            }
+            cloudLease = lease
+            // MainActor: count and insertion below have no intervening await.
+            // Negotiating transports count too. LAN/Tailscale are unchanged.
+            guard sessions.values.filter({ $0.ownerClientIP == ownerClientIP }).count < 8 else {
+                throw PlatformError("Too many media sessions for this viewer.", status: 429)
+            }
+        } else { cloudLease = nil }
+        let id = cloudLease != nil ? (cloudSessionID ?? UUID().uuidString) : UUID().uuidString
+        guard sessions[id] == nil else { throw PlatformError("Duplicate session.", status: 409) }
         let transport = try backend.makeSession()
+        transport.cloudLease = cloudLease
         let capture = MediaCapture(transport: transport)
         #if !TAILREMOTE_RELEASE_APP
         if trace, FrameTrace.directory != nil {
@@ -234,7 +293,8 @@ final class MediaEngine {
             viewer: viewer,
             direct: direct,
             ownerClientIP: ownerClientIP,
-            clientID: clientID
+            clientID: clientID,
+            cloudLease: cloudLease
         )
         session.didFinish = { [weak self] in Task { @MainActor in self?.close(sessionID: id) } }
         session.didCaptureStop = { [weak self] in self?.scheduleCaptureRestart() }
@@ -253,7 +313,7 @@ final class MediaEngine {
                     }
                 }
             }
-            guard sessions[id] != nil else { throw MediaError("Session closed.") }
+            guard sessions[id] != nil, cloudLease?.isValid != false else { throw MediaError("Session closed.") }
 
             #if !TAILREMOTE_RELEASE_APP
             let fixedRateBps: Int? = capture.trace != nil &&
@@ -272,12 +332,17 @@ final class MediaEngine {
                 audio: audio,
                 hostIPs: hostIPs,
                 direct: direct,
+                cloudDirect: cloudLease != nil,
                 fixedBenchmarkBitrateBps: fixedRateBps
             )
-            let result = try await transport.negotiateOffer(options) { limits in
+            let result = try await offerNegotiator(transport, options) { [weak self] limits in
+                guard let self, self.sessions[id] === session, cloudLease?.isValid != false, !Task.isCancelled else {
+                    throw PlatformError("Viewer authorization expired.", status: 401)
+                }
                 session.startPreparing(displayID: displayID, fps: fps, limits: limits, maxSize: maxCaptureSize, showCursor: showCursor)
             }
-            guard sessions[id] != nil else { throw MediaError("Session closed.") }
+            try Task.checkCancellation()
+            guard sessions[id] != nil, cloudLease?.isValid != false else { throw MediaError("Session closed.") }
             if let clientID, !clientID.isEmpty {
                 closeOtherClients(keeping: clientID, excluding: id)
             }
@@ -381,7 +446,8 @@ final class MediaEngine {
 
     private func closeOtherClients(keeping clientID: String, excluding currentID: String) {
         let displaced = sessions.compactMap { (sessionID, session) -> (String, ActiveSession)? in
-            guard sessionID != currentID, session.clientID != clientID else { return nil }
+            guard sessionID != currentID, session.clientID != clientID,
+                  session.ownerClientIP?.hasPrefix("cf:") != true else { return nil }
             return (sessionID, session)
         }
         for (sessionID, session) in displaced {
@@ -413,6 +479,7 @@ private final class ActiveSession {
     let ownerClientIP: String?
     let clientID: String?
     private let controls: PlatformInputSession
+    fileprivate let cloudLease: CloudflareViewerLease?
 
     var didFinish: (() -> Void)?
     var didCaptureStop: (() -> Void)?
@@ -427,7 +494,7 @@ private final class ActiveSession {
     private var cursorTask: Task<Void, Never>?
     private var lastCursorShape: String = "default"
 
-    init(transport: TailRTCSession, capture: MediaCapture, displayID: CGDirectDisplayID, viewer: TSAccess.Node?, direct: Bool, ownerClientIP: String? = nil, clientID: String? = nil) {
+    init(transport: TailRTCSession, capture: MediaCapture, displayID: CGDirectDisplayID, viewer: TSAccess.Node?, direct: Bool, ownerClientIP: String? = nil, clientID: String? = nil, cloudLease: CloudflareViewerLease? = nil) {
         self.transport = transport
         self.capture = capture
         self.displayID = displayID
@@ -435,6 +502,7 @@ private final class ActiveSession {
         self.direct = direct
         self.ownerClientIP = ownerClientIP
         self.clientID = clientID
+        self.cloudLease = cloudLease
         self.controls = PlatformInputSession(display: displayID)
     }
 
@@ -593,6 +661,9 @@ private final class ActiveSession {
             }
         }
         transport.onDisconnected = { [weak self] in
+            if let self, let category = self.transport.connectionFailureCategory {
+                self.didFail?(MediaError("Media transport stopped (\(category))."))
+            }
             self?.didFinish?()
         }
         controls.onTextFocus = { [weak self] frame in
@@ -601,6 +672,7 @@ private final class ActiveSession {
                 self.sendBinary(frame)
             }
         }
+        controls.cloudLease = cloudLease
         transport.inputSession = controls
         transport.onDataChannelMessage = { [weak self] data in
             guard let self, !self.closed else { return }
@@ -626,6 +698,7 @@ private final class ActiveSession {
 
     func shutdown() {
         closed = true
+        controls.stopAndDrain()
         prepareTask?.cancel()
         prepareTask = nil
         cursorTask?.cancel()

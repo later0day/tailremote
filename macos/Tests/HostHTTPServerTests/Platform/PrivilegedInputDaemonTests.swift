@@ -339,6 +339,462 @@ final class PrivilegedInputDaemonTests: XCTestCase {
         return nil
     }
 
+    func testAcknowledgedHelperTextCompletesDispatchBeforeReturning() throws {
+        let path = "/tmp/tr-ack-\(UUID().uuidString.prefix(8)).sock"
+        let server = bindUnixServer(at: path)
+        XCTAssertGreaterThanOrEqual(server, 0)
+        defer { Darwin.close(server); unlink(path) }
+        let dispatched = expectation(description: "real helper stream dispatched text and returned ACK")
+        let ended = expectation(description: "disposable client closed and helper drained")
+        let lock = NSLock()
+        var frames: [Data] = []
+        DispatchQueue.global().async {
+            let fd = Darwin.accept(server, nil, nil)
+            guard fd >= 0 else { XCTFail("accept failed"); dispatched.fulfill(); ended.fulfill(); return }
+            PrivilegedInputDaemon.processClientStream(fd: fd, peerUID: 501, isAuthorized: { _ in true },
+                onRelease: { _ in }, onDispatch: { _, _, data in
+                    lock.withLock { frames.append(data) }
+                    dispatched.fulfill()
+                }, onReleaseAll: { ended.fulfill() })
+        }
+        var client: PrivilegedInputClient? = PrivilegedInputClient(socketPath: path)
+        let data = Self.makeText("中")
+        XCTAssertTrue(client!.forward(sessionID: "own-test", display: 1, data: data, waitForAck: true))
+        XCTAssertEqual(lock.withLock { frames }, [data], "not just sent: helper completed dispatch")
+        wait(for: [dispatched], timeout: 1)
+        client = nil
+        wait(for: [ended], timeout: 1)
+    }
+
+    func testMissingHelperAckTimesOutWithoutReplayingText() throws {
+        let path = "/tmp/tr-ack-\(UUID().uuidString.prefix(8)).sock"
+        let server = bindUnixServer(at: path)
+        XCTAssertGreaterThanOrEqual(server, 0)
+        defer { Darwin.close(server); unlink(path) }
+        let ended = expectation(description: "unacknowledged helper connection closes")
+        let lock = NSLock()
+        var lines = 0
+        DispatchQueue.global().async {
+            let fd = Darwin.accept(server, nil, nil)
+            guard fd >= 0 else { XCTFail("accept failed"); ended.fulfill(); return }
+            defer { Darwin.close(fd); ended.fulfill() }
+            while self.readOneLine(from: fd) != nil { lock.withLock { lines += 1 } }
+        }
+        let client = PrivilegedInputClient(socketPath: path)
+        let start = DispatchTime.now().uptimeNanoseconds
+        XCTAssertFalse(client.forward(sessionID: "own-test", display: 1, data: Self.makeText("a"), waitForAck: true))
+        XCTAssertLessThan(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9, 1.0)
+        wait(for: [ended], timeout: 1)
+        XCTAssertEqual(lock.withLock { lines }, 1, "no replay of possibly executed text")
+    }
+
+    func testCallerDisconnectDuringAcknowledgedDispatchDoesNotTerminateHelper() throws {
+        var fds: [Int32] = [-1, -1]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds), 0)
+        let line = try XCTUnwrap(PrivilegedInputClient.buildForwardLine(sessionID: "own-test", display: 1,
+            data: Self.makeText("a"), acknowledge: true))
+        let bytes = Array(line.utf8)
+        XCTAssertEqual(Darwin.write(fds[1], bytes, bytes.count), bytes.count)
+        var dispatches = 0, released = false
+        PrivilegedInputDaemon.processClientStream(fd: fds[0], peerUID: 501, isAuthorized: { _ in true },
+            onRelease: { _ in }, onDispatch: { _, _, _ in
+                dispatches += 1
+                Darwin.close(fds[1]) // caller revoked/timed out before the ACK
+            }, onReleaseAll: { released = true })
+        XCTAssertEqual(dispatches, 1)
+        XCTAssertTrue(released, "EPIPE must leave through the helper cleanup path")
+    }
+
+    func testPartialHelperWritesAndAckShareOneBudget() throws {
+        let path = "/tmp/tr-ack-\(UUID().uuidString.prefix(8)).sock"
+        let server = bindUnixServer(at: path)
+        XCTAssertGreaterThanOrEqual(server, 0)
+        defer { Darwin.close(server); unlink(path) }
+        let ended = expectation(description: "slow helper observes connection close")
+        DispatchQueue.global().async {
+            let fd = Darwin.accept(server, nil, nil)
+            guard fd >= 0 else { XCTFail("accept failed"); ended.fulfill(); return }
+            defer { Darwin.close(fd); ended.fulfill() }
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            // Backpressure is deliberate stimulus, not a wait for a guessed
+            // state transition. Never ACK; the caller has one total budget.
+            let until = DispatchTime.now().uptimeNanoseconds + 2_000_000_000
+            while DispatchTime.now().uptimeNanoseconds < until {
+                if Darwin.read(fd, &buffer, buffer.count) <= 0 { return }
+                usleep(30_000)
+            }
+        }
+        let client = PrivilegedInputClient(socketPath: path)
+        let start = DispatchTime.now().uptimeNanoseconds
+        XCTAssertFalse(client.forward(sessionID: "own-test", display: 1,
+            data: Self.makeText("a" + String(repeating: "\u{0301}", count: 30_000)), waitForAck: true))
+        XCTAssertLessThan(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9, 0.75)
+        wait(for: [ended], timeout: 3)
+    }
+
+    func testProgressingHelperCannotExtendBlockingSendPastSharedBudget() throws {
+        let path = "/tmp/tr-budget-\(UUID().uuidString.prefix(8)).sock"
+        let server = bindUnixServer(at: path)
+        XCTAssertGreaterThanOrEqual(server, 0)
+        defer { Darwin.close(server); unlink(path) }
+        let ended = expectation(description: "slow reader drains the closed transport")
+        let lock = NSLock()
+        var received = 0
+        DispatchQueue.global().async {
+            let fd = Darwin.accept(server, nil, nil)
+            guard fd >= 0 else { XCTFail("accept failed"); ended.fulfill(); return }
+            defer { Darwin.close(fd); ended.fulfill() }
+            var noSignal: Int32 = 1
+            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
+            guard self.readOneLine(from: fd) != nil else { return }
+            var ack: UInt8 = 0x06
+            guard Darwin.send(fd, &ack, 1, 0) == 1 else { return }
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let count = Darwin.read(fd, &buffer, buffer.count)
+                if count <= 0 { return }
+                lock.withLock { received += count }
+                // Frequent progress keeps a blocking Darwin send asleep even
+                // though SO_SNDTIMEO is shorter than the whole transfer.
+                usleep(50_000)
+            }
+        }
+        let client = PrivilegedInputClient(socketPath: path)
+        XCTAssertTrue(client.forward(sessionID: "warmup", display: 1, data: Self.makeText("a"), waitForAck: true))
+        let payload = Self.makeText("a" + String(repeating: "\u{0301}", count: 30_000))
+        var ioStart: UInt64 = 0
+        XCTAssertFalse(client.forward(sessionID: "budget", display: 1, data: payload,
+            willSend: { ioStart = DispatchTime.now().uptimeNanoseconds }, waitForAck: true))
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - ioStart) / 1e9
+        print("HELPER_PROGRESS_BUDGET ioSeconds=\(elapsed)")
+        XCTAssertLessThan(elapsed, 0.5, "250ms shared transport budget plus scheduling observation margin")
+        wait(for: [ended], timeout: 3)
+        XCTAssertGreaterThan(lock.withLock { received }, 4096, "exercise partial progress rather than only an idle ACK")
+    }
+
+    func testCancelledHelperAckClosesWithoutWaitingForBudgetOrReplaying() throws {
+        let path = "/tmp/tr-cancel-\(UUID().uuidString.prefix(8)).sock"
+        let server = bindUnixServer(at: path)
+        XCTAssertGreaterThanOrEqual(server, 0)
+        defer { Darwin.close(server); unlink(path) }
+        let ended = expectation(description: "cancelled helper observes EOF")
+        let returned = expectation(description: "cancelled forward returns")
+        let entered = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var lines = 0
+        DispatchQueue.global().async {
+            let fd = Darwin.accept(server, nil, nil)
+            guard fd >= 0 else { XCTFail("accept failed"); ended.fulfill(); return }
+            defer { Darwin.close(fd); ended.fulfill() }
+            while self.readOneLine(from: fd) != nil {
+                lock.withLock { lines += 1 }
+                entered.signal()
+            }
+        }
+        let client = PrivilegedInputClient(socketPath: path)
+        let task = Task.detached {
+            XCTAssertFalse(client.forward(sessionID: "cancel", display: 1, data: Self.makeText("a"), waitForAck: true))
+            returned.fulfill()
+        }
+        XCTAssertEqual(entered.wait(timeout: .now() + 2), .success)
+        let cancelledAt = DispatchTime.now().uptimeNanoseconds
+        task.cancel()
+        wait(for: [returned], timeout: 1)
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - cancelledAt) / 1e9
+        print("HELPER_CANCEL_BUDGET cancellationSeconds=\(elapsed)")
+        XCTAssertLessThan(elapsed, 0.2, "cancellation must interrupt the transport wait")
+        wait(for: [ended], timeout: 1)
+        XCTAssertEqual(lock.withLock { lines }, 1, "never replay an uncertain character")
+    }
+
+    func testPartialHelperWritesDeliverExactlyOneCompleteLineBeforeAck() async throws {
+        let path = "/tmp/tr-partial-\(UUID().uuidString.prefix(8)).sock"
+        let server = bindUnixServer(at: path)
+        XCTAssertGreaterThanOrEqual(server, 0)
+        defer { Darwin.close(server); unlink(path) }
+        let payload = Self.makeText("a" + String(repeating: "\u{0301}", count: 30_000))
+        let expected = try XCTUnwrap(PrivilegedInputClient.buildForwardLine(
+            sessionID: "partial", display: 1, data: payload, acknowledge: true))
+        let expectedWire = Data(expected.utf8)
+        let prepared = DispatchSemaphore(value: 0)
+        let reader = Task.detached { () throws -> (bytes: Data, capacity: Int32, queued: Int32,
+            readyAt: UInt64, fullAt: UInt64, lineAt: UInt64, ackAt: UInt64, ackReturnedAt: UInt64) in
+            func require(_ condition: Bool, _ phase: String) throws {
+                guard condition else {
+                    throw NSError(domain: "HelperPositiveFixture", code: Int(errno),
+                        userInfo: [NSLocalizedDescriptionKey: phase])
+                }
+            }
+            var incoming = pollfd(fd: server, events: Int16(POLLIN), revents: 0)
+            try require(Darwin.poll(&incoming, 1, 1_000) == 1, "accept readiness")
+            let fd = Darwin.accept(server, nil, nil)
+            try require(fd >= 0, "accept")
+            defer { Darwin.close(fd) }
+            var noSignal: Int32 = 1
+            try require(setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size)) == 0, "SO_NOSIGPIPE")
+            var capacity: Int32 = 4096
+            try require(setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &capacity, socklen_t(MemoryLayout<Int32>.size)) == 0, "SO_RCVBUF")
+            var size = socklen_t(MemoryLayout<Int32>.size)
+            try require(getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &capacity, &size) == 0, "receive capacity")
+            var lowWater = capacity
+            try require(setsockopt(fd, SOL_SOCKET, SO_RCVLOWAT, &lowWater, socklen_t(MemoryLayout<Int32>.size)) == 0, "full-buffer readiness")
+            var timeout = timeval(tv_sec: 1, tv_usec: 0)
+            try require(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0, "fixture read timeout")
+            let readyAt = DispatchTime.now().uptimeNanoseconds
+            prepared.signal()
+
+            // Publish only after configuring this private socket. Observe a
+            // full receive window before draining, rather than pacing reads
+            // with scheduler-dependent sleeps inside the client's budget.
+            incoming = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            try require(Darwin.poll(&incoming, 1, 1_000) == 1, "full-buffer wait")
+            var queued: Int32 = 0
+            try require(getsockopt(fd, SOL_SOCKET, SO_NREAD, &queued, &size) == 0, "queued bytes")
+            try require(queued >= capacity && Int(queued) < expectedWire.count, "backpressure before a complete line")
+            let fullAt = DispatchTime.now().uptimeNanoseconds
+            lowWater = 1
+            try require(setsockopt(fd, SOL_SOCKET, SO_RCVLOWAT, &lowWater, socklen_t(MemoryLayout<Int32>.size)) == 0, "drain remaining bytes")
+            var bytes = Data()
+            var chunk = [UInt8](repeating: 0, count: 4096)
+            while bytes.last != 0x0A {
+                let count = Darwin.read(fd, &chunk, chunk.count)
+                try require(count > 0, "complete line before EOF")
+                bytes.append(contentsOf: chunk.prefix(count))
+            }
+            let lineAt = DispatchTime.now().uptimeNanoseconds
+            let object = (try? JSONSerialization.jsonObject(with: bytes)) as? NSDictionary
+            let expectedFields = try JSONSerialization.jsonObject(with: expectedWire) as? NSDictionary
+            try require(String(data: bytes, encoding: .utf8) != nil && object != nil && object == expectedFields
+                && bytes.filter { $0 == 0x0A }.count == 1, "exact UTF-8 payload in one NDJSON line")
+            var ack: UInt8 = 0x06
+            let ackAt = DispatchTime.now().uptimeNanoseconds
+            try require(Darwin.send(fd, &ack, 1, 0) == 1, "ACK after validating the complete line")
+            let ackReturnedAt = DispatchTime.now().uptimeNanoseconds
+            var extra: UInt8 = 0
+            try require(Darwin.read(fd, &extra, 1) == 0, "no extra line after ACK")
+            return (bytes, capacity, queued, readyAt, fullAt, lineAt, ackAt, ackReturnedAt)
+        }
+        var client: PrivilegedInputClient? = PrivilegedInputClient(socketPath: path)
+        var wasPrepared = false
+        var publishedAt: UInt64 = 0
+        let start = DispatchTime.now().uptimeNanoseconds
+        let forwarded = client!.forward(sessionID: "partial", display: 1, data: payload, willSend: {
+            wasPrepared = prepared.wait(timeout: .now() + 1) == .success
+            publishedAt = DispatchTime.now().uptimeNanoseconds
+        }, waitForAck: true)
+        let returnedAt = DispatchTime.now().uptimeNanoseconds
+        client = nil
+        let receipt = try await reader.value
+        let trace: [String: Any] = ["start": start, "prepared": receipt.readyAt, "published": publishedAt,
+            "full": receipt.fullAt, "completeLine": receipt.lineAt, "ackStarted": receipt.ackAt, "ackSent": receipt.ackReturnedAt,
+            "clientReturned": returnedAt, "capacity": receipt.capacity, "queuedBeforeDrain": receipt.queued,
+            "wireBytes": receipt.bytes.count, "payloadBytes": payload.count, "forwarded": forwarded]
+        let traceJSON = try JSONSerialization.data(withJSONObject: trace, options: [.sortedKeys])
+        print("HELPER_POSITIVE_READY " + String(decoding: traceJSON, as: UTF8.self))
+        XCTAssertTrue(wasPrepared)
+        XCTAssertTrue(forwarded)
+        XCTAssertGreaterThanOrEqual(receipt.queued, receipt.capacity, "actual receive backpressure")
+        XCTAssertLessThan(Int(receipt.queued), expectedWire.count, "observe a prefix before the complete line")
+        let object = (try? JSONSerialization.jsonObject(with: receipt.bytes)) as? NSDictionary
+        let expectedObject = try XCTUnwrap(JSONSerialization.jsonObject(with: expectedWire) as? NSDictionary)
+        XCTAssertEqual(object, expectedObject, "partial writes must neither omit nor duplicate payload bytes")
+        XCTAssertEqual(receipt.bytes.filter { $0 == 0x0A }.count, 1, "exactly one complete NDJSON line")
+        let encodedPayload: String = try XCTUnwrap(object?.object(forKey: "payloadB64") as? String)
+        XCTAssertEqual(Data(base64Encoded: encodedPayload), payload, "preserve the original UTF-8 combining sequence")
+        XCTAssertLessThanOrEqual(receipt.ackAt, returnedAt, "forward really waits for the complete-line ACK")
+    }
+
+    func testLateHelperAckUsesRemainingBudgetAndCannotAcknowledgeNextForward() throws {
+        let path = "/tmp/tr-late-\(UUID().uuidString.prefix(8)).sock"
+        let server = bindUnixServer(at: path)
+        XCTAssertGreaterThanOrEqual(server, 0)
+        defer { Darwin.close(server); unlink(path) }
+        let ended = expectation(description: "late and invalid ACK connections both close")
+        DispatchQueue.global().async {
+            defer { ended.fulfill() }
+            for ack: UInt8 in [0x06, 0x15] {
+                let fd = Darwin.accept(server, nil, nil)
+                guard fd >= 0 else { XCTFail("accept failed"); return }
+                var noSignal: Int32 = 1
+                setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
+                XCTAssertNotNil(self.readOneLine(from: fd))
+                if ack == 0x06 { usleep(150_000) }
+                var byte = ack
+                _ = Darwin.send(fd, &byte, 1, 0)
+                XCTAssertNil(self.readOneLine(from: fd), "failed ACK must close without replay")
+                Darwin.close(fd)
+            }
+        }
+        let client = PrivilegedInputClient(socketPath: path)
+        let start = DispatchTime.now().uptimeNanoseconds
+        XCTAssertFalse(client.forward(sessionID: "late", display: 1, data: Self.makeText("a"),
+            willSend: { usleep(150_000) }, waitForAck: true), "ACK cannot receive a new 250ms after sending")
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
+        XCTAssertGreaterThan(elapsed, 0.2)
+        XCTAssertLessThan(elapsed, 0.5)
+        XCTAssertFalse(client.forward(sessionID: "next", display: 1, data: Self.makeText("b"), waitForAck: true),
+            "the late 0x06 must not acknowledge a new connection's rejected character")
+        wait(for: [ended], timeout: 2)
+    }
+
+    func testCancelledPartialHelperWriteClosesIncompleteLineWithoutReplay() throws {
+        let path = "/tmp/tr-write-\(UUID().uuidString.prefix(8)).sock"
+        let server = bindUnixServer(at: path)
+        XCTAssertGreaterThanOrEqual(server, 0)
+        defer { Darwin.close(server); unlink(path) }
+        let ended = expectation(description: "cancelled partial line drains to EOF")
+        let returned = expectation(description: "cancelled partial writer returns")
+        let hasBytes = DispatchSemaphore(value: 0)
+        let drain = DispatchSemaphore(value: 0)
+        let payload = Self.makeText("a" + String(repeating: "\u{0301}", count: 30_000))
+        let expected = try XCTUnwrap(PrivilegedInputClient.buildForwardLine(
+            sessionID: "cancel-write", display: 1, data: payload, acknowledge: true))
+        DispatchQueue.global().async {
+            let fd = Darwin.accept(server, nil, nil)
+            guard fd >= 0 else { XCTFail("accept failed"); ended.fulfill(); return }
+            defer { Darwin.close(fd); ended.fulfill() }
+            var byte: UInt8 = 0
+            XCTAssertEqual(Darwin.recv(fd, &byte, 1, MSG_PEEK), 1)
+            hasBytes.signal()
+            XCTAssertEqual(drain.wait(timeout: .now() + 2), .success)
+            var bytes = Data()
+            var chunk = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let count = Darwin.read(fd, &chunk, chunk.count)
+                if count <= 0 { break }
+                bytes.append(contentsOf: chunk.prefix(count))
+            }
+            XCTAssertFalse(bytes.isEmpty)
+            XCTAssertLessThan(bytes.count, expected.utf8.count)
+            XCTAssertFalse(bytes.contains(0x0A), "never finish or replay a cancelled character")
+        }
+        let client = PrivilegedInputClient(socketPath: path)
+        let task = Task.detached {
+            XCTAssertFalse(client.forward(sessionID: "cancel-write", display: 1, data: payload, waitForAck: true))
+            returned.fulfill()
+        }
+        XCTAssertEqual(hasBytes.wait(timeout: .now() + 2), .success)
+        let cancelledAt = DispatchTime.now().uptimeNanoseconds
+        task.cancel()
+        wait(for: [returned], timeout: 1)
+        XCTAssertLessThan(Double(DispatchTime.now().uptimeNanoseconds - cancelledAt) / 1e9, 0.2)
+        drain.signal()
+        wait(for: [ended], timeout: 1)
+    }
+
+    func testInterruptedHelperAckWaitKeepsOriginalDeadline() throws {
+        // Only this test process changes its handler; restore it after the
+        // dedicated target thread has exited. No signals reach the real app.
+        var action = sigaction()
+        action.__sigaction_u.__sa_handler = { _ in }
+        sigemptyset(&action.sa_mask)
+        var previous = sigaction()
+        XCTAssertEqual(sigaction(SIGUSR1, &action, &previous), 0)
+        defer { _ = sigaction(SIGUSR1, &previous, nil) }
+        let path = "/tmp/tr-eintr-\(UUID().uuidString.prefix(8)).sock"
+        let server = bindUnixServer(at: path)
+        XCTAssertGreaterThanOrEqual(server, 0)
+        defer { Darwin.close(server); unlink(path) }
+        let ended = expectation(description: "interrupted helper stream sees EOF")
+        let returned = expectation(description: "interrupted ACK wait exhausts original deadline")
+        let exited = expectation(description: "signal target thread exited")
+        let received = DispatchSemaphore(value: 0)
+        let mayExit = DispatchSemaphore(value: 0)
+        let lock = NSLock()
+        var target: pthread_t?
+        DispatchQueue.global().async {
+            let fd = Darwin.accept(server, nil, nil)
+            guard fd >= 0 else { XCTFail("accept failed"); ended.fulfill(); return }
+            defer { Darwin.close(fd); ended.fulfill() }
+            XCTAssertNotNil(self.readOneLine(from: fd))
+            received.signal()
+            XCTAssertNil(self.readOneLine(from: fd), "EINTR must not replay the line")
+        }
+        let client = PrivilegedInputClient(socketPath: path)
+        Thread.detachNewThread {
+            lock.withLock { target = pthread_self() }
+            var mask = sigset_t()
+            sigemptyset(&mask)
+            sigaddset(&mask, SIGUSR1)
+            var previousMask = sigset_t()
+            pthread_sigmask(SIG_UNBLOCK, &mask, &previousMask)
+            defer { pthread_sigmask(SIG_SETMASK, &previousMask, nil); exited.fulfill() }
+            let start = DispatchTime.now().uptimeNanoseconds
+            XCTAssertFalse(client.forward(sessionID: "eintr", display: 1, data: Self.makeText("a"), waitForAck: true))
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
+            XCTAssertGreaterThan(elapsed, 0.2, "an interrupted wait retries until the same deadline")
+            XCTAssertLessThan(elapsed, 0.5)
+            returned.fulfill()
+            _ = mayExit.wait(timeout: .now() + 2) // keep pthread_t valid even on an early failure
+        }
+        XCTAssertEqual(received.wait(timeout: .now() + 2), .success)
+        if let thread = lock.withLock({ target }) {
+            for _ in 0..<8 {
+                XCTAssertEqual(pthread_kill(thread, SIGUSR1), 0)
+                usleep(15_000)
+            }
+        } else { XCTFail("missing target thread") }
+        wait(for: [returned], timeout: 1)
+        mayExit.signal()
+        wait(for: [ended, exited], timeout: 1)
+    }
+
+    func testFullHelperListenQueueFailsClosedWithinSharedBudget() throws {
+        let path = "/tmp/tr-connect-\(UUID().uuidString.prefix(8)).sock"
+        let server = bindUnixServer(at: path)
+        XCTAssertGreaterThanOrEqual(server, 0)
+        defer { Darwin.close(server); unlink(path) }
+        var queued: [Int32] = []
+        defer { for fd in queued { Darwin.close(fd) } }
+        var saturated = false
+        for _ in 0..<16 {
+            let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            XCTAssertGreaterThanOrEqual(fd, 0)
+            guard fd >= 0 else { return }
+            queued.append(fd)
+            XCTAssertEqual(fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK), 0)
+            var address = sockaddr_un()
+            address.sun_family = sa_family_t(AF_UNIX)
+            let pathCapacity = MemoryLayout.size(ofValue: address.sun_path)
+            _ = withUnsafeMutablePointer(to: &address.sun_path.0) { pointer in
+                path.withCString { strncpy(pointer, $0, pathCapacity - 1) }
+            }
+            let result = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            if result != 0 {
+                let error = errno
+                print("HELPER_FULL_QUEUE successfulConnections=\(queued.count - 1) errno=\(error)")
+                XCTAssertGreaterThanOrEqual(queued.count - 1, 4, "saturate an existing listener rather than a missing socket")
+                XCTAssertTrue([EAGAIN, EWOULDBLOCK, EINPROGRESS, ECONNREFUSED].contains(error), "full queue errno=\(error)")
+                saturated = true
+                break
+            }
+        }
+        XCTAssertTrue(saturated, "fixture must fill the Unix listener queue")
+        let unblock = DispatchSemaphore(value: 0)
+        let ended = expectation(description: "listener fixture cleanup completed")
+        DispatchQueue.global().async {
+            // A blocking implementation gets a bounded escape so the red
+            // regression can finish; the fixed client fails before this.
+            _ = unblock.wait(timeout: .now() + .milliseconds(600))
+            let fd = Darwin.accept(server, nil, nil)
+            if fd >= 0 { Darwin.close(fd) }
+            ended.fulfill()
+        }
+        let client = PrivilegedInputClient(socketPath: path)
+        var willSend = false
+        let start = DispatchTime.now().uptimeNanoseconds
+        XCTAssertFalse(client.forward(sessionID: "full", display: 1, data: Self.makeText("a"),
+            willSend: { willSend = true }, waitForAck: true))
+        XCTAssertLessThan(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9, 0.5)
+        XCTAssertFalse(willSend, "an unconnected socket must never be used to forward input")
+        unblock.signal()
+        wait(for: [ended], timeout: 1)
+    }
+
     func testPrivilegedInputClientReconnectsAfterDaemonRespawn() throws {
         let sockPath = "/tmp/tr-daemon-\(UInt32.random(in: 10000...99999)).sock"
         defer { unlink(sockPath) }

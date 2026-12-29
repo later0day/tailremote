@@ -26,11 +26,12 @@ enum TailRemoteApp {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private let host = HostController()
+    private let host: HostController
     private let updater: AppUpdater
     var statusItem: NSStatusItem!
 
-    init(updater: AppUpdater? = nil) {
+    init(host: HostController? = nil, updater: AppUpdater? = nil) {
+        self.host = host ?? HostController()
         self.updater = updater ?? .shared
         super.init()
     }
@@ -187,6 +188,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         }
                     }
                 }
+                // Cloudflare Direct relay: starts only when enabled and
+                // fully configured; no LAN listener, no Tailscale login.
+                await self.host.startCloudflareIfConfigured()
                 Task { [weak self] in
                     guard let self else { return }
                     do { try await self.host.displays.restoreVirtual() }
@@ -255,6 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         #endif
         tailnetRecovery.stop()
+        Task { [host] in await host.stopCloudflareRelayPublic() }
         menuDiscoveryGen &+= 1
         pathMonitor?.cancel()
         pathMonitor = nil
@@ -356,9 +361,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let title = startupError ?? (host.access == nil
-            ? AppLanguage.t("menu.local")
-            : AppLanguage.t("menu.connected", ["count": "\(host.media.sessionCount)"]))
+        let title = startupError ?? (host.cloudflareConfig.enabled
+            ? AppLanguage.t("cloudflare.menuTitle")
+            : (host.access == nil
+                ? AppLanguage.t("menu.local")
+                : AppLanguage.t("menu.connected", ["count": "\(host.media.sessionCount)"])))
         menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
         menu.addItem(.separator())
         for item in makePeerItems() {
@@ -366,7 +373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
         menu.addItem(withTitle: AppLanguage.t("menu.open"), action: #selector(openMainWindow), keyEquivalent: ",").target = self
-        if host.networkError != nil {
+        if host.networkError != nil && !host.cloudflareConfig.enabled {
             menu.addItem(withTitle: AppLanguage.t("menu.connectTailscale"), action: #selector(connectAgain), keyEquivalent: "").target = self
         }
         let updateTitle: String?

@@ -17,8 +17,13 @@ final class HostController {
     let dropProbe = DropTargetProbe()
     var nativeFileDrag = NativeFileDrag()
 
-    init(displays: PlatformDisplays? = nil) {
+    private let providedMedia: MediaEngine?
+
+    init(displays: PlatformDisplays? = nil, media: MediaEngine? = nil, cloudflareSettingsURL: URL = SettingsStore.defaultURL) {
         self.displays = displays ?? PlatformDisplays()
+        self.providedMedia = media
+        self.cloudflareSettingsURL = cloudflareSettingsURL
+        self.cloudflareConfig = CloudflareRelayConfig.load(from: cloudflareSettingsURL)
     }
     lazy var pasteAtAction: @MainActor (_ normX: Double, _ normY: Double, _ displayID: CGDirectDisplayID) async -> Bool = { [weak self] normX, normY, displayID in
         guard let self else { return false }
@@ -32,6 +37,18 @@ final class HostController {
     var directConfig: DirectNetworkConfig = SettingsStore.loadDirectNetwork()
     private var directListening = false
     var directError: String?
+
+    // Cloudflare Direct relay (default off; docs/CLOUDFLARE-DIRECT.md).
+    private let cloudflareSettingsURL: URL
+    var cloudflareConfig: CloudflareRelayConfig
+    var cloudflareError: String?
+    private var cloudflareRelay: CloudflareRelayClient?
+    private(set) var cloudflareRevision: UInt64 = 0
+    /// Public IPv6 GUA candidate source for cloud offers. Production always
+    /// `CloudflareHostCandidates.publicIPv6`; tests may substitute a
+    /// deterministic source (empty → no-GUA failure) so behavior does not
+    /// depend on the machine's live network.
+    var cloudflareIPv6Provider: @Sendable () -> [String] = { CloudflareHostCandidates.publicIPv6() }
     var onDirectConfigChanged: ((DirectNetworkConfig, @escaping @MainActor (Error?) -> Void) -> Void)?
     private var directUpdating = false
     private var directWaiters: [@MainActor () -> Void] = []
@@ -39,7 +56,7 @@ final class HostController {
     private var restoreTaskID: UInt64 = 0
     var displayRestoreDelay: Duration = .seconds(3)
     lazy var media: MediaEngine = {
-        let engine = MediaEngine()
+        let engine = providedMedia ?? MediaEngine()
         engine.onAllSessionsClosed = { [weak self] in
             self?.scheduleDisplayRestore()
         }
@@ -225,6 +242,12 @@ final class HostController {
 
     func handle(_ req: HostRequest) async -> HostResponse {
         do {
+            if req.cloudViewer != nil {
+                guard !req.local, !req.direct,
+                      CloudflareRelayRouter.isWhitelisted(method: req.method, path: req.path) else {
+                    throw PlatformError("This endpoint is not available over the Cloudflare relay.", status: 403)
+                }
+            }
             if let syncPayload = try handleSyncRoute(req) {
                 return try .json(syncPayload)
             }
@@ -234,7 +257,7 @@ final class HostController {
                 AppUpdater.shared.checkIfStale()
                 let system = await PlatformStatusCache.shared.snapshot()
                 let sessions = await media.sessionSummaries()
-                response = buildStatusPayload(req, sessions: sessions, system: system)
+                response = await buildStatusPayload(req, sessions: sessions, system: system)
             case ("GET", "/api/peers"):
                 guard !req.direct else { throw PlatformError("Tailnet access required.", status: 403) }
                 guard let access, access.online else {
@@ -266,6 +289,15 @@ final class HostController {
                     updateDirect(enabled: parsed.enabled, port: parsed.port, rotateToken: parsed.rotateToken) { cont.resume(with: $0) }
                 }
                 response = directStatusPayload(includeToken: true)
+            case ("POST", "/api/cloudflare"):
+                // Local-only configuration surface for the Cloudflare
+                // relay; the worker channel has no write access to it.
+                guard req.local else { throw PlatformError("Local access required.", status: 403) }
+                let body = try JSONObject.decode(req.body)
+                let enabled = try JSONObject.optBool(body, "enabled")
+                let workerURL = try JSONObject.optString(body, "workerURL")
+                try await updateCloudflare(enabled: enabled, workerURL: workerURL)
+                response = await cloudflareStatusPayload()
             case ("POST", "/api/offer"):
                 AppUpdater.shared.checkIfStale()
                 response = try await handleOffer(req)
@@ -303,6 +335,176 @@ final class HostController {
         } catch {
             return .error(error.localizedDescription, status: 500)
         }
+    }
+
+    /// Cloud relay status for local surfaces (CLI / local /api/status):
+    /// worker URL, connection phase, and error only — no secret material.
+    func cloudflareStatusPayload() async -> [String: Any] {
+        let state = await cloudflareConnectionState
+        var payload: [String: Any] = [
+            "enabled": cloudflareConfig.enabled,
+            "workerURL": cloudflareConfig.workerURL,
+            "state": state.phaseName
+        ]
+        if let error = cloudflareError ?? state.lastError {
+            payload["error"] = error
+        }
+        return payload
+    }
+
+    // MARK: - Cloudflare Direct relay lifecycle
+
+    /// Cloud hello/status snapshot whitelist (docs §6). No URLs, no
+    /// tokens, no local-only fields.
+    func cloudflareStatusSnapshot() -> [String: Any] {
+        let permissions = PlatformPermissions.status()
+        var payload: [String: Any] = [
+            "name": deviceName,
+            "platform": "macos",
+            "screenRecording": permissions["screen"] ?? false,
+            "accessibility": permissions["control"] ?? false,
+            "viewing": media.sessionCount > 0,
+            "displays": displays.list(),
+            "codecs": media.supportedCodecs
+        ]
+        if let deviceId = Self.localDeviceID {
+            payload["deviceId"] = deviceId
+        }
+        if let lastError = media.lastSessionError {
+            payload["lastSessionError"] = String(lastError.prefix(200))
+        }
+        return payload
+    }
+
+    /// Live relay connection state (idle/connecting/connected/backingOff
+    /// plus last error; never credentials).
+    var cloudflareConnectionState: CloudflareRelayClient.ConnectionState {
+        get async {
+            await cloudflareRelay?.state ?? .idle
+        }
+    }
+
+    /// Whether the relay currently has a live worker connection.
+    var cloudflareConnected: Bool {
+        get async {
+            await cloudflareConnectionState.phase == .connected
+        }
+    }
+
+    /// Updates the Cloudflare Direct config and (re)starts or stops the
+    /// relay. The host secret is read from the private key store, never
+    /// from the config. Invalid settings fail the local HTTP request.
+    func updateCloudflare(
+        enabled: Bool? = nil,
+        workerURL: String? = nil
+    ) async throws {
+        var next = cloudflareConfig
+        if let enabled { next.enabled = enabled }
+        if let workerURL { next.workerURL = workerURL.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if !next.workerURL.isEmpty, next.websocketURL() == nil {
+            cloudflareError = "A valid Cloudflare worker URL (https://…) is required."
+            throw PlatformError(cloudflareError ?? "Invalid Cloudflare configuration.", status: 400)
+        }
+        if next.enabled {
+            if next.workerURL.isEmpty || next.websocketURL() == nil {
+                cloudflareError = "A valid Cloudflare worker URL (https://…) is required."
+                throw PlatformError(cloudflareError ?? "Invalid Cloudflare configuration.", status: 400)
+            }
+            guard CloudflareHostCandidates.supported else {
+                cloudflareError = "No public IPv6 host-candidate support is available in this build."
+                throw PlatformError(cloudflareError ?? "Unsupported build.", status: 501)
+            }
+            let keyURL = cloudflareSettingsURL.deletingLastPathComponent().appendingPathComponent("cloudflare.key")
+            guard let secret = CloudflareKeyStore.readSecret(from: keyURL) else {
+                cloudflareError = "The host secret is missing or invalid. Run `tailremote cloudflare on --worker <url>` and provide the secret on stdin."
+                throw PlatformError(cloudflareError ?? "Missing host secret.", status: 400)
+            }
+            do {
+                try CloudflareRelayConfig.save(next, to: cloudflareSettingsURL)
+            } catch {
+                cloudflareError = error.localizedDescription
+                throw error
+            }
+            cloudflareConfig = next
+            cloudflareRevision &+= 1
+            let revision = cloudflareRevision
+            await restartCloudflareRelay(secret: secret, revision: revision)
+            guard revision == cloudflareRevision else { return }
+        } else {
+            do { try CloudflareRelayConfig.save(next, to: cloudflareSettingsURL) } catch {
+                cloudflareError = error.localizedDescription
+                throw error
+            }
+            cloudflareConfig = next
+            cloudflareRevision &+= 1
+            await stopCloudflareRelay()
+        }
+        cloudflareError = nil
+    }
+
+    /// Applies the persisted config at application launch: starts the relay
+    /// only when enabled and fully configured (offline default: not
+    /// started, no LAN listener implied, no Tailscale login required).
+    func startCloudflareIfConfigured() async {
+        guard cloudflareConfig.enabled else { return }
+        do { try await updateCloudflare() }
+        catch { /* cloudflareError is exposed on the local status surface. */ }
+    }
+
+    private func restartCloudflareRelay(secret: String, revision: UInt64) async {
+        await stopCloudflareRelay()
+        guard revision == cloudflareRevision,
+              cloudflareConfig.enabled, cloudflareConfig.websocketURL() != nil else { return }
+        let config = cloudflareConfig
+        let statusProvider: CloudflareRelayClient.StatusProvider = { [weak self] in
+            guard let self else { return [:] }
+            return await MainActor.run { self.cloudflareStatusSnapshot() }
+        }
+        let relay = CloudflareRelayClient(
+            config: config,
+            secret: secret,
+            handler: { [weak self] request in
+                guard let self else {
+                    return CloudflareRelayResponse(status: 500, error: "Host unavailable.")
+                }
+                return await CloudflareRelayRouter.handle(request, host: self)
+            },
+            statusProvider: statusProvider,
+            onDisconnect: { [weak self] in
+                guard let self else { return }
+                await MainActor.run {
+                    if self.cloudflareRevision == revision { self.media.endCloudViewers() }
+                }
+            },
+            onViewerLease: { [weak self] viewerId, lease in
+                guard let self else { return false }
+                return await MainActor.run {
+                    self.cloudflareRevision == revision && self.media.installCloudLease(viewerId: viewerId, lease: lease)
+                }
+            },
+            onViewerRevoke: { [weak self] viewerId in
+                guard let self else { return false }
+                return await MainActor.run {
+                    self.cloudflareRevision == revision && self.media.revokeCloudViewer(viewerId)
+                }
+            }
+        )
+        cloudflareRelay = relay
+        await relay.start()
+    }
+
+    private func stopCloudflareRelay() async {
+        media.endCloudViewers()
+        let relay = cloudflareRelay
+        cloudflareRelay = nil
+        cloudflareError = nil
+        await relay?.stop()
+    }
+
+    /// Termination hook: stops the relay immediately (no reconnect).
+    func stopCloudflareRelayPublic() async {
+        cloudflareRevision &+= 1
+        await stopCloudflareRelay()
     }
 
     func wakeablePeersPayload(localLANs: [LANInterface], wolCacheURL: URL = SettingsStore.defaultURL) -> [[String: Any]] {

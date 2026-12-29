@@ -1,4 +1,5 @@
 import Darwin
+import CTailRTC
 import Foundation
 import Security
 
@@ -98,6 +99,7 @@ struct DirectNetworkInterface: Equatable, Sendable {
     let name: String
     let address: String
     let label: String
+    var addressUsable: Bool = true
 }
 
 enum DirectNetwork {
@@ -113,6 +115,57 @@ enum DirectNetwork {
             active: lists.active,
             linkLocal: lists.linkLocal
         )
+    }
+
+    /// IPv6 global unicast addresses (GUAs) suitable as public candidates,
+    /// from UP/RUNNING non-loopback interfaces, deduplicated (by
+    /// inet_ntop-canonicalized form), capped at 4, and stably sorted
+    /// (non-virtual adapters first, then by name and numeric address).
+    /// Dynamically re-enumerated on every call; empty when this Mac has
+    /// no public IPv6 candidate.
+    ///
+    /// An entry does NOT prove inbound reachability: a candidate's prefix
+    /// merely lies inside 2000::/3 (subject to the exclusion table below),
+    /// and a router's IPv6 firewall may still drop unsolicited traffic.
+    /// Callers must treat dial failure as a hard error, not a fallback cue.
+    static func publicIPv6Addresses() -> [String] {
+        publicIPv6Addresses(from: enumerateIPv6Interfaces())
+    }
+
+    /// The candidate-selection pipeline, decoupled from interface
+    /// enumeration so tests can feed synthetic interface lists through
+    /// the exact production path.
+    ///
+    /// Skips virtual adapters outright (VPN/proxy TUNs, VM and container
+    /// networks — the same families the Alma reference's
+    /// `publicHostsOf`/`virtualAdapter` table skips): a tunnel's GUA is
+    /// not a candidate a peer on the internet can dial, and it must not
+    /// consume one of the capped slots. Bridges (`bridge100` and kin) are
+    /// skipped for the same reason — macOS creates them for VM/container
+    /// networking, not for the machine's own uplink.
+    static func publicIPv6Addresses(from interfaces: [DirectNetworkInterface]) -> [String] {
+        var candidates: [String] = []
+        var seen = Set<[UInt16]>()
+        for iface in interfaces {
+            guard candidates.count < maxPublicV6 else { break }
+            guard iface.addressUsable else { continue }
+            guard !isVirtualIPv6Adapter(iface.name) else { continue }
+            guard let words = parseIPv6(iface.address),
+                  isPublicIPv6Words(words) else { continue }
+            // Deduplicate by parsed value, not text, so equivalent
+            // spellings ("2600::1" vs "2600:0:0:0:0:0:0:1") collapse.
+            guard seen.insert(words).inserted else { continue }
+            candidates.append(normalizeIPv6(words))
+        }
+        return candidates
+    }
+
+    /// A bare IP literal formatted for a URL authority: IPv6 gets brackets,
+    /// everything else (IPv4 or a hostname) is returned as-is.
+    static func urlHost(_ ip: String) -> String {
+        let value = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard parseIPv6(value) != nil, !value.hasPrefix("[") else { return value }
+        return "[\(value)]"
     }
 
     static func normalizeMappedIPv4(_ raw: String) -> String {
@@ -231,20 +284,209 @@ enum DirectNetwork {
 
     static func shareURL(ip: String, port: UInt16, token: String) -> String {
         if DirectNetworkConfig.isShortToken(token) {
-            return "http://\(ip):\(port)/t/\(token)"
+            return "http://\(urlHost(ip)):\(port)/t/\(token)"
         }
-        return "http://\(ip):\(port)/?token=\(token)"
+        return "http://\(urlHost(ip)):\(port)/?token=\(token)"
     }
 
     static func qrURL(ip: String, port: UInt16, token: String) -> String {
         if DirectNetworkConfig.isShortToken(token) {
-            return "HTTP://\(ip):\(port)/T/\(token)"
+            return "HTTP://\(urlHost(ip)):\(port)/T/\(token)"
         }
         return shareURL(ip: ip, port: port, token: token)
     }
 
     static func baseURL(ip: String, port: UInt16) -> String {
-        "http://\(ip):\(port)"
+        "http://\(urlHost(ip)):\(port)"
+    }
+
+    // ---- IPv6 public candidates ---------------------------------------------------
+
+    private static let maxPublicV6 = 4
+
+    /// IPv6 addresses of UP/RUNNING non-loopback interfaces, non-virtual
+    /// adapters first, then by interface name and numeric address.
+    /// Link-local entries carry a zone suffix ("%en0") on macOS; they are
+    /// kept as-is here and never pass the GUA filter (which rejects zoned
+    /// literals), so only zone-free GUAs survive.
+    private static func enumerateIPv6Interfaces() -> [DirectNetworkInterface] {
+        var pointer: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&pointer) == 0, let first = pointer else { return [] }
+        defer { freeifaddrs(first) }
+
+        var results: [DirectNetworkInterface] = []
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = cursor {
+            defer { cursor = current.pointee.ifa_next }
+            let flags = Int32(current.pointee.ifa_flags)
+            guard (flags & IFF_UP) != 0,
+                  (flags & IFF_RUNNING) != 0,
+                  (flags & IFF_LOOPBACK) == 0,
+                  let addr = current.pointee.ifa_addr,
+                  addr.pointee.sa_family == UInt8(AF_INET6) else { continue }
+
+            var hostBuffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(addr, socklen_t(addr.pointee.sa_len),
+                              &hostBuffer, socklen_t(hostBuffer.count),
+                              nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let ip = String(cString: hostBuffer)
+
+            let name = String(cString: current.pointee.ifa_name)
+            results.append(DirectNetworkInterface(
+                name: name,
+                address: ip,
+                label: "\(name) · \(ip)",
+                addressUsable: name.withCString { namePtr in
+                    tailrtc_ipv6_address_usable(namePtr, UnsafeRawPointer(addr).assumingMemoryBound(to: sockaddr_in6.self)) != 0
+                }
+            ))
+        }
+
+        return results.insertionSorted { lhs, rhs in
+            let lRank = ipv6SortRank(lhs.name)
+            let rRank = ipv6SortRank(rhs.name)
+            if lRank != rRank { return lRank < rRank }
+            if lhs.name != rhs.name { return lhs.name < rhs.name }
+            return compareIPv6Literal(lhs.address, rhs.address) == .orderedAscending
+        }
+    }
+
+    /// Non-virtual adapters (built-in Wi-Fi/Ethernet and similar uplinks)
+    /// first; everything that names a tunnel, VM, container or proxy
+    /// interface last. Sorting here only orders the enumeration; the
+    /// candidate pipeline additionally skips the virtual ones outright.
+    private static func ipv6SortRank(_ name: String) -> Int {
+        isVirtualIPv6Adapter(name) ? 1 : 0
+    }
+
+    /// Virtual adapter families to skip as IPv6 public-candidate sources,
+    /// following the Alma reference's virtualAdapter table: VPN and proxy
+    /// TUNs (utun/tun/tap, WireGuard, tailscale, zerotier, easytier,
+    /// netbird, nebula, clash/mihomo), VM host adapters (vmware/vmnet/
+    /// parallels/vnic/virtualbox/vboxnet/hyper-v), container and overlay
+    /// networks (docker, br-, veth, virbr, lxc/lxd, podman, cni, flannel),
+    /// plus macOS's own bridge* / feth* / awdl* / llw* / anpi*, which
+    /// exist for local VM/container/point-to-point use, never as the
+    /// uplink. A phone on the internet cannot reach these; a GUA on them
+    /// is not a public candidate of this Mac.
+    private static func isVirtualIPv6Adapter(_ name: String) -> Bool {
+        let lowered = name.lowercased()
+        guard !lowered.isEmpty else { return true }
+        // Prefixed families (utun3, bridge100, feth1, awdl0, llw0, anpi1,
+        // br-xxx, veth…, et_…, wt2, vnic3, vmnet8).
+        let prefixes = [
+            "utun", "tun", "tap", "wg", "br-", "veth", "virbr", "lxc", "lxd",
+            "et_", "zt", "feth", "wt", "vnic", "vmnet", "bridge", "awdl",
+            "llw", "anpi"
+        ]
+        for prefix in prefixes where lowered.hasPrefix(prefix) {
+            return true
+        }
+        // Substring families (docker0, vmware…, parallels…, virtualbox…,
+        // vboxnet…, hyper-v…, wsl…, podman…, cni…, flannel…, tailscale…,
+        // zerotier…, easytier…, netbird…, nebula…, clash…, mihomo…).
+        let substrings = [
+            "vmware", "vmnet", "virtualbox", "vboxnet", "vethernet", "hyper-v",
+            "wsl", "docker", "podman", "cni", "flannel", "tailscale",
+            "zerotier", "wireguard", "easytier", "netbird", "nebula",
+            "clash", "mihomo", "parallels", "vnic", "npcap", "loopback"
+        ]
+        for needle in substrings where lowered.contains(needle) {
+            return true
+        }
+        return false
+    }
+
+    /// The canonical (inet_ntop) textual form of parsed IPv6 words, so
+    /// equivalent spellings collapse to one deduplicated candidate.
+    private static func normalizeIPv6(_ words: [UInt16]) -> String {
+        var addr = in6_addr()
+        withUnsafeMutableBytes(of: &addr) { raw in
+            for i in 0..<8 {
+                raw[i * 2] = UInt8(words[i] >> 8)
+                raw[i * 2 + 1] = UInt8(words[i] & 0xFF)
+            }
+        }
+        var buf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+        let rc = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) {
+                inet_ntop(AF_INET6, $0, &buf, socklen_t(buf.count))
+            }
+        }
+        guard rc != nil else { return "" }
+        return String(cString: buf)
+    }
+
+    /// Pure address classification for a textual IPv6 address: true only
+    /// for a literal whose prefix falls in the global unicast range
+    /// (2000::/3) and outside the exclusion table — not ULA, not
+    /// link-local, not an IPv4-mapped/compatible form, not
+    /// Teredo/6to4/documentation. Zoned literals ("fe80::1%en0") are
+    /// rejected. This says the address is of a kind we offer as a
+    /// candidate; it does not assert the internet routes to it.
+    static func isPublicIPv6Candidate(_ raw: String) -> Bool {
+        guard let words = parseIPv6(raw) else { return false }
+        return isPublicIPv6Words(words)
+    }
+
+    private static func isPublicIPv6Words(_ words: [UInt16]) -> Bool {
+        guard words.count == 8 else { return false }
+        // Global unicast space is 2000::/3: the first three bits are 001.
+        // This alone excludes unspecified, loopback, ULA (fc00::/7),
+        // link-local (fe80::/10), multicast (ff00::/8), IPv4-mapped and
+        // IPv4-compatible (::/96 and ::ffff:0:0/96).
+        let high = words[0]
+        guard high & 0xE000 == 0x2000 else { return false }
+        // 2001::/32 Teredo, 2001:db8::/32 documentation, 2002::/16 6to4.
+        if high == 0x2001 {
+            let second = words[1]
+            if second == 0x0000 { return false }   // Teredo
+            if second == 0x0DB8 { return false }   // documentation
+        } else if high == 0x2002 {
+            return false                            // 6to4
+        }
+        return true
+    }
+
+    /// Parses a textual IPv6 literal into eight 16-bit groups, or nil.
+    /// A thin wrapper over inet_pton(3) — no custom syntax handling.
+    /// Accepts "::" compression and embedded IPv4 tails (the system
+    /// parser's grammar); rejects zone indices ("%en0") and brackets.
+    /// Whitespace-padded input is trimmed before the system call.
+    static func parseIPv6(_ raw: String) -> [UInt16]? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty,
+              !text.contains("["), !text.contains("]"),
+              !text.contains("%") else { return nil }
+        var addr = in6_addr()
+        let rc = text.withCString { cString in
+            inet_pton(AF_INET6, cString, &addr)
+        }
+        guard rc == 1 else { return nil }
+        return withUnsafeBytes(of: addr) { raw in
+            var words = [UInt16]()
+            words.reserveCapacity(8)
+            for i in stride(from: 0, to: 16, by: 2) {
+                words.append(UInt16(raw[i]) << 8 | UInt16(raw[i + 1]))
+            }
+            return words
+        }
+    }
+
+    /// Compares two textual IPv6 literals by their 16-bit groups
+    /// (lexicographic on the parsed words), so IPv6 candidates sort
+    /// numerically, not alphabetically. Falls back to a plain string
+    /// compare when either side fails to parse.
+    private static func compareIPv6Literal(_ a: String, _ b: String) -> ComparisonResult {
+        guard let lhs = parseIPv6(a), let rhs = parseIPv6(b) else {
+            return a.compare(b)
+        }
+        for i in 0..<8 {
+            if lhs[i] != rhs[i] {
+                return lhs[i] < rhs[i] ? .orderedAscending : .orderedDescending
+            }
+        }
+        return .orderedSame
     }
 
     static func isLinkLocalIPv4(_ ip: String) -> Bool {
@@ -542,7 +784,11 @@ enum SettingsStore {
                 return DirectNetworkConfig(enabled: enabled, port: port, token: token)
             }
         }
-        return DirectNetworkConfig(enabled: !tailscaleInstalled())
+        // Cloud-only startup must not inherit the legacy "no Tailscale ⇒
+        // enable LAN" default. Explicit LAN settings above remain authoritative.
+        let cloudEnabled = (root[CloudflareRelayConfig.settingsKey] as? [String: Any])
+            .flatMap { JSONObject.bool($0, "enabled") } ?? false
+        return DirectNetworkConfig(enabled: !cloudEnabled && !tailscaleInstalled())
     }
 
     static func saveDirectNetwork(_ config: DirectNetworkConfig, to url: URL = defaultURL) throws {

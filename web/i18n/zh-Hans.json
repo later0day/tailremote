@@ -155,5 +155,17 @@
   "update.reconnectingTitle": "正在将主机更新至 v{version}…",
   "update.reconnectingSub": "主机重启完成后将自动重连。",
   "update.completedToast": "主机已更新至 v{version}",
-  "update.failed": "主机更新失败。"
+  "update.failed": "主机更新失败。",
+  "cloud.authTitle": "访问密钥",
+  "cloud.authPlaceholder": "输入访问密钥",
+  "cloud.authPrompt": "输入这台 Mac 的访问密钥。",
+  "cloud.connect": "连接",
+  "cloud.incorrectKey": "访问密钥不正确。",
+  "cloud.rateLimited": "尝试次数过多，请一分钟后重试。",
+  "cloud.invalidConfig": "Cloudflare 直连需要有效的纯 STUN 配置。",
+  "cloud.hostOffline": "等待 Mac 连接…",
+  "cloud.hostOfflineSub": "在 Mac 上打开 TailRemote 并启用 Cloudflare 直连。",
+  "cloud.iceFailed": "无法建立直连。",
+  "cloud.iceFailedSub": "此模式无媒体中继回退。浏览器与 Mac 之间需要可达的 IPv6 路径，请检查 IPv6 和防火墙。",
+  "cloud.unsupported": "Cloudflare 模式下无法使用此功能。"
 }

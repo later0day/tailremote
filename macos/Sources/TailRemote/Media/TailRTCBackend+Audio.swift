@@ -321,7 +321,7 @@ extension TailRTCSession {
 
     func pushAudioPCM(_ interleavedInt16: UnsafeBufferPointer<Int16>, hostTime: UInt64) {
         audioLock.withLock {
-            guard let activeRTC = audioRTC, let encoder = opusEncoder else { return }
+            guard cloudLease?.isValid != false, let activeRTC = audioRTC, let encoder = opusEncoder else { return }
             let captureTime = hostTime > 0 ? hostTime : DispatchTime.now().uptimeNanoseconds
             encoder.pushPCM(interleavedInt16, rtpTimestamp: Self.samples48k(forNanoseconds: captureTime)) {
                 opusPtr, opusLen, timestamp in

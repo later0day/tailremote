@@ -10,8 +10,24 @@ extension HostController {
         return normalized.isEmpty ? nil : normalized
     }
 
+
     func authorizeSessionAccess(_ req: HostRequest, sessionID: String) throws {
         if req.local { return }
+        // Cloud-relay requests authorize by authenticated viewer identity
+        // (explicit on the request, survives all awaits), never by client
+        // IP strings. Cloud sessions are created on the direct (non-tailnet)
+        // media path, so the access check must match that flag.
+        if let cloudViewer = req.cloudViewer {
+            let key = CloudflareRelayRouter.ownerKey(viewerId: cloudViewer)
+            switch media.sessionAccess(sessionID: sessionID, callerIP: key, direct: true) {
+            case .allowed:
+                return
+            case .notFound:
+                throw PlatformError("Session closed.", status: 404)
+            case .forbidden:
+                throw PlatformError("Session access denied.", status: 403)
+            }
+        }
         let callerIP = Self.normalizeClientIP(req.clientIP)
         if media.sessionAccess(sessionID: sessionID, callerIP: callerIP, direct: req.direct) == .forbidden {
             throw PlatformError("Session access denied.", status: 403)
@@ -58,7 +74,7 @@ extension HostController {
     }
 
     @inline(never)
-    func buildStatusPayload(_ req: HostRequest, sessions: [[String: Any]], system: PlatformStatusCache.Snapshot) -> [String: Any] {
+    func buildStatusPayload(_ req: HostRequest, sessions: [[String: Any]], system: PlatformStatusCache.Snapshot) async -> [String: Any] {
         let localLANs = WakeOnLAN.activeLANInterfaces()
         var status: [String: Any] = [
             "name": deviceName,
@@ -75,6 +91,7 @@ extension HostController {
             "codecs": media.supportedCodecs, "localSettings": req.local,
             "update": AppUpdater.shared.remoteStatusPayload(),
             "direct": directStatusPayload(includeToken: req.local),
+            "cloudflare": await cloudflareStatusPayload(),
             "lan": localLANs.map(\.dictionary)
         ]
         if let deviceId = Self.localDeviceID {
@@ -215,10 +232,16 @@ extension HostController {
             throw PlatformError("This is your own Mac. Choose another desktop from the TailRemote menu.", status: 409)
         }
         do {
+            let cloudCandidates = req.cloudViewer != nil ? cloudflareIPv6Provider() : nil
             let parsed = try parseOffer(req)
             let hostIPs: [String]
             let viewer: TSAccess.Node?
-            if req.direct {
+            if req.cloudViewer != nil {
+                // Only usable GUA host candidates. The transport gathers IPv4
+                // srflx on its media socket; never publish LAN IPv4 as public.
+                hostIPs = cloudCandidates ?? []
+                viewer = nil
+            } else if req.direct {
                 guard let hostIP = DirectNetwork.resolveHostIP(hostHeader: req.hostHeader, clientIP: req.clientIP) else {
                     throw PlatformError("No active IPv4 interface available for Direct Network.", status: 500)
                 }
@@ -236,14 +259,17 @@ extension HostController {
                 hostIPs = link.hostIPs
                 viewer = link.viewer
             }
+            let isCloud = req.cloudViewer != nil
             let result = try await media.answer(
                 sdp: parsed.sdp, displayID: parsed.display, fps: parsed.fps,
                 maxBitrateMbps: parsed.maxBitrateMbps, showCursor: parsed.showCursor,
                 codec: parsed.codec, preferredCodec: parsed.preferredCodec, hdr: parsed.hdr, hevcLevel: parsed.hevcLevel,
                 maxCaptureSize: parsed.maxCaptureSize, audio: parsed.audio,
-                hostIPs: hostIPs, viewer: viewer, direct: req.direct,
-                ownerClientIP: Self.normalizeClientIP(req.clientIP),
-                switchDirection: parsed.switchDirection, clientID: parsed.clientID, trace: parsed.trace
+                hostIPs: hostIPs, viewer: viewer, direct: req.direct || isCloud,
+                ownerClientIP: req.cloudViewer.map { CloudflareRelayRouter.ownerKey(viewerId: $0) }
+                    ?? Self.normalizeClientIP(req.clientIP),
+                switchDirection: parsed.switchDirection, clientID: isCloud ? nil : parsed.clientID, trace: parsed.trace,
+                cloudSessionID: req.cloudSessionID
             )
             return ["sessionID": result.sessionID, "sdp": result.sdp]
         } catch {

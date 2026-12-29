@@ -47,11 +47,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      - name: Resolve Mbed TLS MSVC cache identity
+        id: msvc
+        shell: pwsh
+        run: |
+          $identity = & ./tailrtc/scripts/build_mbedtls_min.ps1 -Architecture x64 -ToolchainCacheKeyOnly
+          if ($identity -notmatch '^msvc-[0-9.]+-v[0-9]+-[0-9.]+-[a-f0-9]{64}$') {
+            throw 'Missing actual MSVC identity; refusing to restore a shared LTCG cache'
+          }
+          "cache_key=$identity" >> $env:GITHUB_OUTPUT
+
       - name: Cache Mbed TLS (Windows x64)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: tailrtc/.deps/mbedtls-min
-          key: mbedtls-win-x64-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.ps1', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/cng_alt/**') }}
+          key: mbedtls-win-x64-${{ steps.msvc.outputs.cache_key }}-${{ hashFiles('tailrtc/scripts/build_mbedtls_min.ps1', 'tailrtc/third_party/mbedtls_tailrtc_config.h', 'tailrtc/third_party/cng_alt/**') }}
 
       - name: Install esbuild for AST web minification
         shell: pwsh
