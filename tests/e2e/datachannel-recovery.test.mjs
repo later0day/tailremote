@@ -298,11 +298,15 @@ test('real DataChannel loss recovers input while RTP stays connected', { timeout
     });
   } finally {
     cdp?.ws.close();
-    const exited = once(proc, 'exit');
+    // 'close' also waits for Chrome's inherited stdio to close; the root
+    // process can exit while a profile writer still finishes shutdown.
+    const exited = once(proc, 'close');
     proc.kill('SIGTERM');
     await exited;
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
-    await rm(profile, { recursive: true, force: true });
+    // Node retries ENOTEMPTY/EBUSY during bounded recursive cleanup. This
+    // does not retry any media/input assertion or hide a persistent leak.
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

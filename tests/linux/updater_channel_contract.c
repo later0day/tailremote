@@ -74,6 +74,29 @@ int main(int argc, char **argv) {
     fixture(json, sizeof(json), TR_UPDATE_REPOSITORY, "9.9.9", url, sha);
     response_body = json;
     calls = 0;
+    const char *native_platform = tr_update_platform_key();
+    /* The first fixture intentionally contains only Debian amd64. A real
+       Arch/arm64 host must reject a manifest lacking its own platform. */
+    bool listed = native_platform && strcmp(native_platform, "linux-deb-amd64") == 0;
+    assert(tr_update_fetch("2.0.0", NULL, &info) == listed);
+    assert(calls == 1);
+    assert(!tr_update_parse_manifest_for_platform(json, strlen(json), "2.0.0", "linux-arch-x86_64", &info));
+    assert(!info.available);
+    assert(!tr_update_parse_manifest_for_platform(json, strlen(json), "2.0.0", "linux-deb-arm64", &info));
+    assert(!info.available);
+    /* A complete manifest exercises native selection without pretending the
+       runner's package database is Debian. Keep all package policy checks. */
+    snprintf(json, sizeof(json),
+        "{\"repository\":\"%s\",\"channel\":\"fork\",\"version\":\"9.9.9\",\"platforms\":{"
+        "\"linux-deb-amd64\":{\"version\":\"9.9.9\",\"urls\":[\"%s\"],\"sha256\":\"%s\"},"
+        "\"linux-deb-arm64\":{\"version\":\"9.9.9\",\"urls\":[\"https://github.com/later0day/tailremote/releases/download/v9.9.9/tailremote_9.9.9_arm64.deb\"],\"sha256\":\"%s\"},"
+        "\"linux-arch-x86_64\":{\"version\":\"9.9.9\",\"urls\":[\"https://github.com/later0day/tailremote/releases/download/v9.9.9/tailremote-9.9.9-1-x86_64.pkg.tar.zst\"],\"sha256\":\"%s\"}}}",
+        TR_UPDATE_REPOSITORY, url, sha, sha, sha);
+    for (const char **key = (const char*[]){"linux-deb-amd64", "linux-deb-arm64", "linux-arch-x86_64", NULL}; *key; ++key) {
+        assert(tr_update_parse_manifest_for_platform(json, strlen(json), "2.0.0", *key, &info));
+        assert(info.available);
+    }
+    calls = 0;
     assert(tr_update_fetch("2.0.0", NULL, &info) == (tr_update_platform_key() != NULL));
     assert(calls == 1);
     calls = 0; next_redirect = "https://github.com/LewisOrton/tailremote/releases/download/v9.9.9/latest.json";
