@@ -644,6 +644,27 @@ static void handle_rx_dtls(tailrtc_t *rtc, const uint8_t *rx_buf, size_t n,
     else if (drc < 0) notify_disconnected_once(rtc, TAILRTC_FAILURE_DTLS);
 }
 
+int tailrtc_transport_send_turn(tailrtc_t *rtc, uint64_t now)
+{
+    tailrtc_drain_audio_ring(rtc);
+
+    if (rtc->sctp && atomic_load_explicit(&rtc->dtls_connected, memory_order_acquire)) {
+        if (rtc->dtls) {
+            int frc = tailrtc_dtls_flush_tx(rtc->dtls);
+            if (frc < 0) {
+                notify_disconnected_once(rtc, TAILRTC_FAILURE_DTLS);
+            } else if (frc > 0 && tailrtc_dtls_has_pending_rx(rtc->dtls)) {
+                drain_dtls_rx(rtc);
+            }
+        }
+        if (atomic_load_explicit(&rtc->dtls_connected, memory_order_acquire)) {
+            tailrtc_sctp_tick(rtc->sctp, now);
+        }
+    }
+
+    return tailrtc_drain_tx_slab(rtc);
+}
+
 static void *io_thread_main(void *arg)
 {
     tailrtc_t *rtc = (tailrtc_t *)arg;
@@ -728,23 +749,7 @@ static void *io_thread_main(void *arg)
             }
         }
 
-        tailrtc_drain_audio_ring(rtc);
-
-        if (rtc->sctp && atomic_load_explicit(&rtc->dtls_connected, memory_order_acquire)) {
-            if (rtc->dtls) {
-                int frc = tailrtc_dtls_flush_tx(rtc->dtls);
-                if (frc < 0) {
-                    notify_disconnected_once(rtc, TAILRTC_FAILURE_DTLS);
-                } else if (frc > 0 && tailrtc_dtls_has_pending_rx(rtc->dtls)) {
-                    drain_dtls_rx(rtc);
-                }
-            }
-            if (atomic_load_explicit(&rtc->dtls_connected, memory_order_acquire)) {
-                tailrtc_sctp_tick(rtc->sctp, now);
-            }
-        }
-
-        tx_backpressure = tailrtc_drain_tx_slab(rtc);
+        tx_backpressure = tailrtc_transport_send_turn(rtc, now);
 
         int ice_up = atomic_load_explicit(&rtc->ice_connected, memory_order_relaxed);
         uint64_t stun_interval = !ice_up ? 50ULL :

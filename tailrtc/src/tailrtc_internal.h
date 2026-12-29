@@ -698,6 +698,8 @@ int tailrtc_fire_request_keyframe(tailrtc_t *rtc);
 uint32_t tailrtc_video_frame_packet_count(const tailrtc_rtp_sender_t *sender,
                                           const tailrtc_video_frame_t *frame);
 int tailrtc_transport_start_io(tailrtc_t *rtc);
+/* One audio/SCTP/video send turn; caller owns the I/O state. */
+int tailrtc_transport_send_turn(tailrtc_t *rtc, uint64_t now_ms);
 void tailrtc_gather_tick(tailrtc_t *rtc, uint64_t now_ms);
 int tailrtc_gather_handle_packet(tailrtc_t *rtc, const uint8_t *pkt, size_t len,
                                  const struct sockaddr_storage *from);

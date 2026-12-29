@@ -44,6 +44,80 @@ static void check_playout(tailrtc_t *rtc, unsigned max_10ms)
     CHECK(packet.count == 1);
 }
 
+static void test_queued_audio_transport_service(tailrtc_t *rtc,
+                                               tailrtc_sock_t peer_sock,
+                                               tailrtc_srtp_t *srtp,
+                                               const tailrtc_video_frame_t *frame)
+{
+    tailrtc_video_frame_t vf = *frame;
+    vf.rtp_timestamp_90khz += 1500u;
+    int fragments = tailrtc_send_video_frame_ex(rtc, &vf);
+    CHECK(fragments > 450);
+    CHECK(!atomic_load(&rtc->offer_ready));
+    CHECK(atomic_load(&rtc->audio_head) == atomic_load(&rtc->audio_tail));
+    const uint64_t video_base = atomic_load(&rtc->packets_sent);
+    const uint64_t audio_base = rtc->audio_packets_sent;
+    const uint8_t opus_frame[] = {0xf8u, 0xffu, 0xfeu};
+    unsigned audio_enqueued = 0u, audio_received = 0u, video_received = 0u;
+    unsigned turns = 0u;
+    uint64_t queued_at_video = 0u, max_queued_video = 0u;
+    int first_audio_at = -1;
+
+    while (video_received < (unsigned)fragments || audio_received < audio_enqueued) {
+        CHECK(++turns <= (unsigned)fragments);
+        if (rtc->audio_packets_sent - audio_base == audio_enqueued &&
+            tailrtc_slab_used(&rtc->tx_slab) > 0u) {
+            /* The wait starts at publication to the sender, not at a receive.
+             * No background media drain runs without an offer, so the packet
+             * count is stable until the production send turn below. */
+            queued_at_video = atomic_load(&rtc->packets_sent) - video_base;
+            audio_enqueued++;
+            CHECK(tailrtc_send_audio_packet(rtc, opus_frame, sizeof(opus_frame),
+                                           48000u + audio_enqueued * 960u) == 0);
+            CHECK(atomic_load(&rtc->audio_head) - atomic_load(&rtc->audio_tail) == 1u);
+            CHECK(tailrtc_slab_used(&rtc->tx_slab) > 0u);
+        }
+        rtc->pacer_last_us -= 50000ULL;
+        /* The real I/O loop calls this same turn. The test does not select
+         * audio/video order or call either drain on its own in this scenario. */
+        int result = tailrtc_transport_send_turn(rtc, tailrtc_now_ms());
+        CHECK(result == 0 || result == 3);
+
+        uint8_t rx[2048];
+        ssize_t n;
+        while ((n = tailrtc_recvfrom(peer_sock, rx, sizeof(rx), 0, NULL, NULL)) > 0) {
+            int len = (int)n;
+            CHECK(tailrtc_srtp_unprotect_rtp(srtp, rx, &len) == 0);
+            if ((rx[1] & 127u) == 111u) {
+                CHECK(audio_received + 1u == audio_enqueued);
+                CHECK(tailrtc_rd_be32(rx + 4) == 48000u + audio_enqueued * 960u);
+                CHECK(len == (int)(12u + sizeof(opus_frame)));
+                CHECK(memcmp(rx + 12, opus_frame, sizeof(opus_frame)) == 0);
+                CHECK(video_received >= queued_at_video);
+                uint64_t queued_video = video_received - queued_at_video;
+                if (queued_video > max_queued_video) max_queued_video = queued_video;
+                if (first_audio_at < 0) first_audio_at = (int)video_received;
+                audio_received++;
+            } else {
+                CHECK((rx[1] & 127u) == 96u);
+                CHECK(++video_received <= (unsigned)fragments);
+                if (rx[1] & 128u) CHECK(video_received == (unsigned)fragments);
+            }
+        }
+        CHECK(video_received == atomic_load(&rtc->packets_sent) - video_base);
+        CHECK(audio_received == rtc->audio_packets_sent - audio_base);
+    }
+    CHECK(video_received == (unsigned)fragments);
+    CHECK(tailrtc_slab_used(&rtc->tx_slab) == 0u);
+    CHECK(audio_enqueued > 1u && audio_received == audio_enqueued);
+    CHECK(atomic_load(&rtc->audio_head) == atomic_load(&rtc->audio_tail));
+    CHECK(first_audio_at >= 0 && first_audio_at <= 16);
+    fprintf(stderr, "Transport audio service: IDR complete, %u video, %u queued/sent audio, "
+                    "first audio at %d, pending 0, max queued wait %llu video packets\n",
+            video_received, audio_received, first_audio_at, (unsigned long long)max_queued_video);
+    CHECK(max_queued_video <= 30u);
+}
+
 static void test_clean_lan_post_idr_pacer_debt_bound(void)
 {
     tailrtc_config_t cfg;
@@ -181,6 +255,8 @@ static void test_clean_lan_post_idr_pacer_debt_bound(void)
     CHECK(peak_burst <= 30);
     printf("Audio priority: %d video packets, %u queued audio packets, longest video run %d packets\n",
            video_received, audio_sent, peak_burst);
+
+    test_queued_audio_transport_service(rtc, peer_sock, srtp, &vf);
 
     free(idr);
     tailrtc_destroy(rtc);
