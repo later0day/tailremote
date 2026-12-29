@@ -1,6 +1,4 @@
-> **Community fork: [later0day/tailremote](https://github.com/later0day/tailremote). Fork builds are unsigned / ad-hoc signed and are not the official TailRemote distribution.** Downloads, update checks and release notes use [this fork's releases](https://github.com/later0day/tailremote/releases). Historical v2.5.2 predates the current fixes; do not use it to replace a newer source build. The updater requires an eligible fork release **2.5.3+**, which is not published by this change. See [fork update policy](docs/UPDATING-FORK.md).
->
-> **Cloudflare Direct in this fork targets a macOS host and a browser viewer** (including Windows browsers). IPv6 is preferred with IPv4 STUN fallback; direct UDP reachability still depends on both networks. This does not add Cloudflare host support to the Windows or Linux native hosts. The website, native apps, comparisons and benchmarks below describe the upstream project and are retained as upstream references.
+> **Community fork of [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote), maintained at [later0day/tailremote](https://github.com/later0day/tailremote).** Use this fork’s [source build](#build-this-fork) for the current changes. Eligible **2.5.3+** fork packages have not been published; historical v2.5.2 is older. Fork builds are unsigned / ad-hoc signed. [Update policy](docs/UPDATING-FORK.md).
 
 <div align="center">
 
@@ -10,13 +8,13 @@
 
 # TailRemote
 
-**Community fork with optional Cloudflare Direct browser access for a Mac host, plus the existing Tailscale and LAN modes.**
+**Native remote desktop hosts for macOS, Windows and Linux Wayland — controlled from a browser.**
 
-[Fork CI](https://github.com/later0day/tailremote/actions/workflows/ci-checks.yml) · [Build this fork](#build-this-fork) · [Cloudflare deployment & use](docs/CLOUDFLARE-DEPLOYMENT.md) · [Fork update channel](docs/UPDATING-FORK.md)
+[Fork CI](https://github.com/later0day/tailremote/actions/workflows/ci-checks.yml) · [Quick start](#quick-start) · [Connection modes](#choose-a-connection-mode) · [Fork update channel](docs/UPDATING-FORK.md)
 
 **[Upstream native apps: iPad, Android, Desktop & Steam Deck (via Steam)](https://tailremote.com/apps)**
 
-**[Upstream website](https://tailremote.com)** &nbsp;·&nbsp; **[Fork docs](docs/CLOUDFLARE-DEPLOYMENT.md)** &nbsp;·&nbsp; **[Upstream benchmark](https://tailremote.com/blog/fastest-remote-desktop-benchmark)** &nbsp;·&nbsp; **[Mac benchmark](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)** &nbsp;·&nbsp; **[Support upstream](https://buymeacoffee.com/lewisorton)**
+**[Upstream website](https://tailremote.com)** &nbsp;·&nbsp; **[Build & development docs](docs/DEVELOPMENT.md)** &nbsp;·&nbsp; **[Upstream benchmark](https://tailremote.com/blog/fastest-remote-desktop-benchmark)** &nbsp;·&nbsp; **[Mac benchmark](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)** &nbsp;·&nbsp; **[Support upstream](https://buymeacoffee.com/lewisorton)**
 
 <sub>
 <b>English</b> ·
@@ -30,7 +28,97 @@
 <a href="docs/i18n/README.pt.md">Português</a>
 </sub>
 
-<br /><br />
+</div>
+
+## What TailRemote Does
+
+Install the native host on the computer you want to control; open its connection link on a desktop, tablet or phone browser. No TailRemote viewer installation is required. Choose Tailscale, an existing LAN/VPN, or this fork’s optional Cloudflare Direct mode.
+
+- **Picture and sound:** hardware HEVC/H.264 streaming, system audio, display selection and adjustable stream quality, subject to host hardware and browser codec support.
+- **Desktop interaction:** keyboard, mouse and touch controls, bidirectional clipboard and drag-and-drop file transfer over WebRTC data channels.
+- **Displays and automation:** virtual displays, resolution matching, multi-monitor support, a CLI and optional remote-unlock helpers.
+
+Capabilities depend on the OS, browser, permissions and connection mode. See the [Windows host guide](windows/README.md), [Linux Wayland support matrix](linux/README.md#support-matrix) and [Cloudflare API scope](docs/CLOUDFLARE-DIRECT.md). Upstream comparisons and benchmarks below are references, not new measurements of this fork.
+
+## Choose a Connection Mode
+
+| Mode | Suitable network | Native host | Browser viewer needs | Setup entry |
+| :--- | :--- | :--- | :--- | :--- |
+| **Tailscale** | Your private tailnet, including remote networks | macOS / Windows / Linux Wayland | Access to the same tailnet; host’s HTTPS link | Host’s **Tailscale** mode + Tailscale HTTPS certificates |
+| **LAN / VPN** | Trusted LAN or an existing private mesh/VPN | macOS / Windows / Linux Wayland | Reachability to the host on that network; authenticated share link | Host’s **LAN / VPN** mode or `tailremote direct on` |
+| **Cloudflare Direct** · optional | Public HTTPS signaling plus reachable peer-to-peer UDP | **macOS only** | Browser + viewer key; no Tailscale client required | Deploy your Worker, then configure the Mac’s **Cloudflare** mode |
+
+Windows and Linux can be **browser viewers** for a Cloudflare-connected Mac; their native hosts do not implement this Cloudflare mode. A connection mode is separate from the software update channel, which remains this repository’s `fork` channel.
+
+## Quick Start
+
+### Build this fork
+
+The current changes are on `feature/cloudflare-ipv6-direct`. No eligible 2.5.3+ fork package is published by this change; do not replace these sources with historical v2.5.2 or an official upstream package.
+
+```sh
+git clone --branch feature/cloudflare-ipv6-direct --single-branch https://github.com/later0day/tailremote.git
+cd tailremote
+# macOS Apple Silicon: Xcode/Swift, CMake and Ninja required
+./tailrtc/scripts/build_mbedtls_min.sh
+./macos/build.sh --release
+```
+
+The Mac App is `macos/.build/TailRemote.app`; its executable is also the CLI. Use that executable in place of `tailremote` below if the CLI is not installed. Keep the same signing identity when replacing an existing App. For Windows and Linux, follow their source-build instructions:
+
+| Host | Requirements and build instructions | Fork packages |
+| :--- | :--- | :--- |
+| **macOS** | Apple Silicon, macOS 13+ · [source builds](docs/DEVELOPMENT.md#macos) | [DMG / ZIP](https://github.com/later0day/tailremote/releases) · unsigned / ad-hoc signed |
+| **Windows** | Windows 10 / 11 x64 · [build guide](windows/README.md#command-line-build) | [Setup / portable ZIP](https://github.com/later0day/tailremote/releases) · unsigned |
+| **Linux** | Wayland · [build and compositor support](linux/README.md) | [Arch / Debian packages](https://github.com/later0day/tailremote/releases) |
+
+### Start the host and grant permissions
+
+1. Start the built App on the computer to be controlled. On Mac: `open macos/.build/TailRemote.app`. On Windows, run the built `TailRemote.exe` in the signed-in desktop. On Linux, follow the host/service steps in the [Linux guide](linux/README.md).
+2. On macOS, grant this App **Screen & System Audio Recording** and **Accessibility** when requested. Linux GNOME/KDE may require local portal approval; Windows capture/audio capabilities depend on the GPU driver and installed media components. Keep the host running.
+3. Choose one connection mode below. Open that mode’s link in the viewer browser, authenticate, choose a display and connect. Clipboard APIs may need HTTPS, browser permission and a user gesture; a plain HTTP LAN page is not a secure context.
+
+### Tailscale: private tailnet access
+
+1. Install and sign in to Tailscale on the host and join the viewing device to the same authorized tailnet.
+2. Enable **HTTPS Certificates** in the [Tailscale Admin Console](https://login.tailscale.com/admin/dns), then select the host’s **Tailscale** mode.
+3. Open the HTTPS address or QR code shown by TailRemote, normally `https://<your-machine>.ts.net:7443`. Tailnet membership and access rules provide the network access boundary; keep them restricted to intended viewers.
+
+The web endpoint uses TCP **7443** and WebRTC uses peer-to-peer ephemeral UDP. Restrictive tailnet grants/firewalls must allow both for intended viewers; a loading page alone does not prove the media path works.
+
+### LAN / VPN: direct access on your existing network
+
+1. Put host and viewer on the same trusted LAN or a mutually reachable private VPN such as Headscale, NetBird, ZeroTier or WireGuard.
+2. Select **LAN / VPN** in the host window, or enable the existing Direct Network listener:
+
+   ```sh
+   tailremote direct on
+   # Optional explicit port: tailremote direct on --port 7444
+   ```
+
+3. Open the share link/QR shown in the host UI. Direct Network uses **HTTP on port 7444 by default** and requires its access code/token. The share link contains that credential: share it privately, not in screenshots or public logs. HTTP does not encrypt the page or its credential, so use a trusted LAN or an encrypted private VPN, not an exposed public listener. Browser clipboard features can be restricted on HTTP; use the viewer’s manual copy/paste controls where available.
+4. Use `tailremote direct off` to disable this listener, or `tailremote direct rotate-token` to replace its sharing credential. Do not disable authentication or forward this HTTP listener to the public Internet. WebRTC also needs UDP reachability between viewer and host.
+
+### Cloudflare Direct: optional Mac host → browser
+
+This mode is for a **macOS host**, with browsers on Windows, Linux, Mac or mobile as viewers. It is disabled by default and does not require Tailscale or a resident `cloudflared` process.
+
+1. Use the [deployment guide](docs/CLOUDFLARE-DEPLOYMENT.md) to deploy your own Worker, SQLite Durable Object and web assets with locked Wrangler/Bun and normal Cloudflare OAuth. Configure distinct `HOST_SECRET` and `VIEWER_SECRET`; never put them in a URL, shell argument, log or repository.
+2. Configure the Mac using the host secret at the hidden prompt or secure stdin:
+
+   ```sh
+   tailremote cloudflare on --worker https://your-worker.your-subdomain.workers.dev
+   tailremote cloudflare status
+   ```
+
+   Keep the Mac App running with the permissions above. Its **Cloudflare** tab shows the signaling status and public browser entry. This does not enable LAN; existing explicit LAN settings are preserved. For Cloudflare-only use, disable an already-enabled LAN listener with `tailremote direct off`.
+3. Open your Worker’s HTTPS link in the viewer browser, enter `VIEWER_SECRET` in the login form and connect. If a host reconnect invalidates the login, log in again and create a new connection. Viewer logout revokes its cloud sessions; `tailremote cloudflare off` stops cloud access on the Mac.
+
+The Mac opens outbound **WSS for authentication, limited API traffic and SDP signaling**. Video, system audio and input use direct **UDP WebRTC**. There is no TURN, SFU or media WebSocket relay. IPv6 candidates receive a bounded preference; real IPv4 STUN mappings are gathered on the **same media UDP socket**. The browser ultimately nominates the pair: IPv6 is not guaranteed to win, and symmetric NAT or blocked UDP can prevent both families. A zero score on an IPv6 website does not establish IPv4 WebRTC availability; an HTTP/HTTPS proxy carrying signaling is not a media relay or proof of an external media path.
+
+Cloudflare exposes only the [documented API allowlist](docs/CLOUDFLARE-DIRECT.md): it does not make the native management, update, wake or HTTP clipboard endpoints public. Available controls depend on the advertised host capabilities; do not assume every native-management feature is available through this mode.
+
+<div align="center">
 
 <table>
 <tr><th>Mac host · Cloudflare tab</th><th>Browser · access-key login</th></tr>
@@ -48,11 +136,28 @@
 <p><img src="docs/assets/cloudflare-preview/cloudflare-steps.gif" width="900" alt="Cloudflare Direct UI steps for a Mac host and browser: example Cloudflare tab, example Worker link, and blank access-key form" title="Example: Mac Cloudflare tab, copy the example Worker link, then open browser login" /></p>
 <sub>UI steps example (English/Chinese): Mac Cloudflare tab → copy an example Worker URL → browser access-key form. The key is blank and the connected label is sample data, not a live network or media result.</sub>
 
+
 </div>
 
-<br />
+**Cloudflare control path:** the Worker serves the viewer and handles authentication/signaling; the media path bypasses it.
 
-> **Cloudflare Direct: keep the Mac running, then open the Worker URL in a browser.** The Cloudflare tab shows the signaling connection and browser entry. Video, audio and input use direct UDP WebRTC, with a bounded IPv6 preference and IPv4 STUN candidates; browser nomination and UDP reachability determine the path.
+```mermaid
+flowchart LR
+    Mac["Mac host"]
+    Relay["Cloudflare Worker + SQLite DO"]
+    Browser["Browser viewer"]
+    Mac -->|Outbound WSS: auth, status, limited API, SDP| Relay
+    Browser <-->|HTTPS: web assets, login, limited API, SDP| Relay
+    Mac <-->|Direct UDP WebRTC: video, audio, input| Browser
+```
+
+**Remote Unlock** is an optional helper/service feature. On macOS it uses the normal SMAppService approval flow and needs a matching App/helper build. It was not enabled in the production acceptance; helper ACK fixtures do not prove a live root-helper installation. [Permissions and recovery](docs/CLOUDFLARE-DEPLOYMENT.md#mac-app-and-browser).
+
+### Updating this fork
+
+Update checks, release notes and package URLs use **later0day/tailremote**, channel **fork**, with versioned package names, mandatory SHA-256, and the existing signature/rollback checks. There is no official repository/CDN fallback. Eligible releases must be **2.5.3+** and newer than the installed version; a development App may show **2.0.0**. Historical v2.5.2 is not an eligible update. Until a reviewed eligible release exists, use the source build. [Update policy](docs/UPDATING-FORK.md).
+
+The [validation record](docs/CLOUDFLARE-DIRECT-VALIDATION.md#current-source-baseline) distinguishes local tests from native-platform and external-client media acceptance. It does not claim external Windows picture/sound/input or live root-helper installation passed; the Linux terminal-fallback historical failure remains open.
 
 <br />
 
@@ -70,68 +175,9 @@
 
 <br />
 
-## Quick Start
-
-There are two separate choices: a **connection mode** (Cloudflare Direct, Tailscale, or LAN / VPN) and the **software update channel** (`later0day/tailremote`, channel `fork`). Changing connection mode does not change the update channel.
-
-### Build this fork
-
-The feature currently lives on `feature/cloudflare-ipv6-direct`. Historical fork **v2.5.2 does not contain these fixes**; no eligible 2.5.3+ package is published by this change. Start from this branch's source rather than installing an official package or old fork release:
-
-```sh
-git clone --branch feature/cloudflare-ipv6-direct --single-branch https://github.com/later0day/tailremote.git
-cd tailremote
-# macOS Apple Silicon: Xcode/Swift, CMake and Ninja required
-./tailrtc/scripts/build_mbedtls_min.sh
-./macos/build.sh --release
-```
-
-The App is `macos/.build/TailRemote.app`; its executable is also the CLI. Use that executable in place of `tailremote` below if you have not installed the CLI. Keep the same signing identity when replacing an existing App; see [source builds](docs/DEVELOPMENT.md) and [update policy](docs/UPDATING-FORK.md).
-
-### Cloudflare Direct: Mac host → browser
-
-1. Deploy your own Worker, SQLite Durable Object and web assets using the [deployment guide](docs/CLOUDFLARE-DEPLOYMENT.md). It uses locked Wrangler via Bun and normal Cloudflare OAuth. Configure independent `HOST_SECRET` and `VIEWER_SECRET`; do not put them in a URL, shell argument, log or repository.
-2. Configure the Mac, preferably before the first App launch:
-
-   ```sh
-   tailremote cloudflare on --worker https://your-worker.your-subdomain.workers.dev
-   # Enter HOST_SECRET at the hidden prompt, or supply it on secure stdin.
-   open macos/.build/TailRemote.app
-   tailremote cloudflare status
-   ```
-
-   Grant this App **Screen & System Audio Recording** and **Accessibility** in macOS when requested. The **Cloudflare** tab shows the live relay status and public browser link. Existing explicit LAN settings are preserved; for Cloudflare-only use, disable an already-enabled LAN listener with `tailremote direct off`. Cloudflare configuration itself does not enable LAN or require Tailscale.
-3. Open your Worker's HTTPS link in a browser and enter `VIEWER_SECRET` in the login form, then connect to the Mac. Keep the App running. After a host reconnect invalidates the login, log in again and create a new connection. Use the viewer's logout to revoke its sessions, or `tailremote cloudflare off` on the Mac to stop all cloud sessions.
-
-The Mac opens outbound **WSS for authentication/signaling and limited API traffic**. Picture, system audio and input use direct **UDP WebRTC**; no TURN, SFU, media WebSocket relay, Tailscale login or resident `cloudflared` process is required. Public IPv6 candidates receive a bounded preference; real IPv4 STUN mappings come from the same media socket. The browser ultimately nominates the pair: IPv6 is not guaranteed to win, and symmetric NAT or blocked UDP can still prevent both families. An IPv6 website score of zero does not establish whether IPv4 WebRTC works. An HTTPS proxy can carry signaling while media remains direct.
-
-**Remote Unlock** is optional and uses the App's normal SMAppService background-service flow. It needs the matching App/helper build and normal system approval. It was not enabled in the current production acceptance; helper ACK fixtures do not prove a live root-helper installation. See [permissions and recovery](docs/CLOUDFLARE-DEPLOYMENT.md#mac-app-and-browser).
-
-### Existing Tailscale / LAN modes
-
-These modes retain their original endpoints and authentication. The upstream-derived platform packages below are listed on **our fork's** release page; the historical v2.5.2 is not a substitute for the source branch above.
-
-| Platform | Download |
-| :--- | :--- |
-| **macOS** · 13.0+ (Apple Silicon) | [Fork releases: DMG / ZIP](https://github.com/later0day/tailremote/releases) · unsigned / ad-hoc signed |
-| **Windows** · 10 / 11 (x64) | [Fork releases: setup / portable ZIP](https://github.com/later0day/tailremote/releases) · unsigned |
-| **Linux** · Wayland ([Support Matrix](linux/README.md)) | [Fork releases: Arch / Debian packages](https://github.com/later0day/tailremote/releases) |
-
-1. **Install the host** on the machine you want to control - on macOS, drag **TailRemote.app** to `/Applications` and grant **Screen Recording** & **Accessibility**; on Windows, run the single-file installer (see [windows/README.md](windows/README.md)); on Linux (Wayland), install the `.pkg.tar.zst` or `.deb` package and enable `tailremote-host.service` (see [linux/README.md](linux/README.md) for the full support matrix).
-2. **Enable HTTPS Certificates** in your [Tailscale Admin Console](https://login.tailscale.com/admin/dns) - or switch TailRemote to **LAN / VPN** mode for local networks, Headscale, NetBird, ZeroTier, or custom WireGuard.
-3. **Connect** by opening `https://<your-machine>.ts.net:7443` in any browser or scanning the QR code in TailRemote - no TailRemote viewer app needed (in Tailscale mode, your viewing device needs tailnet access; in LAN / VPN mode, open directly).
-
-> **Restrictive Tailscale grants / firewalls:** the web UI uses `tcp:7443`, while WebRTC media uses ephemeral peer-to-peer UDP (`udp:*`). Allow both from viewer to host so ICE does not stall at `checking`.
-
-### Updating this fork
-
-App update checks, package URLs and release notes use **later0day/tailremote**, channel **fork**, with canonical versioned packages and mandatory SHA-256. There is no official repository/CDN fallback. Eligible releases must be **2.5.3+** and newer than the installed version; a development App may still show **2.0.0**. The old v2.5.2 manifest is rejected, rather than offered over newer source fixes. Until a reviewed eligible fork release exists, use the source build. [Full update policy and release preparation](docs/UPDATING-FORK.md).
-
-The [validation record](docs/CLOUDFLARE-DIRECT-VALIDATION.md#current-source-baseline) separates local fixtures from native-platform and real-network acceptance. Local passing tests do not prove Windows/Linux native builds or successful media on a separate external client; the Linux terminal-fallback historical failure remains open.
-
-<br />
-
 ## How It Compares
+
+This upstream comparison is retained for reference. Its original “ad-hoc support” row describes the upstream modes; this fork additionally offers the optional, self-deployed Mac-only Cloudflare path above. Package sizes and performance numbers are upstream measurements.
 
 <div align="center">
 <picture>
@@ -165,19 +211,13 @@ The [validation record](docs/CLOUDFLARE-DIRECT-VALIDATION.md#current-source-base
 
 ## Under the Hood
 
-Cloudflare mode for a macOS host. The Worker/SQLite DO serves the web UI and handles authentication, limited API traffic and SDP; media, audio and input stay P2P. IPv6 candidates receive a bounded preference; IPv4 STUN candidates use the same media socket. The browser nominates the path, and neither family is guaranteed reachable. No TURN/SFU/media relay is added. Existing Tailscale and LAN modes are separate options.
+All three connection modes use the native host’s OS capture/input APIs, hardware HEVC/H.264 encoding where available, and the in-tree **TailRTC** engine for WebRTC video, audio and data channels. The browser decodes the stream and sends interaction back over the peer connection.
 
-```mermaid
-flowchart LR
-    Mac["Mac host"]
-    Relay["Cloudflare Worker + SQLite DO"]
-    Browser["Browser viewer"]
-    Mac -->|Outbound WSS: auth, status, limited API, SDP| Relay
-    Browser <-->|HTTPS: web assets, login, limited API, SDP| Relay
-    Mac <-->|Direct UDP WebRTC: video, audio, input| Browser
-```
+- **Tailscale:** the browser reaches the host’s HTTPS signaling/API endpoint over the authorized tailnet; media traverses that network’s peer path.
+- **LAN / VPN:** the browser reaches the host’s authenticated HTTP Direct Network endpoint; media uses the reachable LAN/VPN path.
+- **Cloudflare Direct (Mac):** only the web/control plane goes through the Worker/DO and outbound host WSS, as shown in its quick-start section above. Media remains direct UDP, with no TURN/SFU/media relay.
 
-The native-stack and performance graphics below are retained upstream references, not measurements of this Cloudflare deployment.
+The native-stack and performance graphics below are retained **upstream references**, not measurements of this fork or its Cloudflare deployment.
 
 <div align="center">
 <picture>

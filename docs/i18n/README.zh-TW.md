@@ -1,6 +1,4 @@
-> **這是社群分支 [later0day/tailremote](https://github.com/later0day/tailremote)，不是官方發行管道。Fork 建置未簽章或使用 ad-hoc 簽章。** 下載、檢查更新與發行說明統一使用[本倉庫 Releases](https://github.com/later0day/tailremote/releases)。歷史 v2.5.2 早於目前修正，請勿用它覆蓋較新的原始碼建置。更新器要求具備完整校驗資料的 **2.5.3+** fork 發行版；此次修改尚未發布該版本。詳見[更新管道說明](../UPDATING-FORK.md)。
->
-> **本分支 Cloudflare Direct 的主機端範圍是 macOS，檢視端為瀏覽器（含 Windows 瀏覽器）。** 優先 IPv6，並提供 IPv4 STUN 候選回退；實際直連仍取決於雙方網路的 UDP 可達性。不代表 Windows / Linux 原生主機端已接入 Cloudflare。下文官網、原生應用程式、比較與評測保留為上游專案資料。
+> **這是 [LewisOrton/tailremote](https://github.com/LewisOrton/tailremote) 的社群分支 [later0day/tailremote](https://github.com/later0day/tailremote)。** 目前功能請使用[原始碼建置](#原始碼建置)。合格的 **2.5.3+** fork 套件尚未發布，歷史 v2.5.2 早於目前修正；fork 建置未簽章或使用 ad-hoc 簽章。[更新管道說明](../UPDATING-FORK.md)。
 
 <div align="center">
 
@@ -10,13 +8,13 @@
 
 # TailRemote
 
-**社群分支：macOS 主機端可選 Cloudflare Direct 瀏覽器接入，並保留 Tailscale 與區域網路模式。**
+**macOS、Windows 與 Linux Wayland 原生遠端桌面主機端，用瀏覽器即可控制。**
 
-[本分支 CI](https://github.com/later0day/tailremote/actions/workflows/ci-checks.yml) · [原始碼建置](../../README.md#build-this-fork) · [Cloudflare 部署與使用](../CLOUDFLARE-DEPLOYMENT.md) · [本倉庫更新管道](../UPDATING-FORK.md)
+[本分支 CI](https://github.com/later0day/tailremote/actions/workflows/ci-checks.yml) · [快速開始](#快速開始) · [連線方式](#選擇連線方式) · [本倉庫更新管道](../UPDATING-FORK.md)
 
-**[原生用戶端：iPad、Android、桌面端與 Steam Deck（透過 Steam）· 報名 TestFlight →](https://tailremote.com/zh-tw/apps)**
+**[上游原生用戶端：iPad、Android、桌面端與 Steam Deck（透過 Steam）· 報名 TestFlight →](https://tailremote.com/zh-tw/apps)**
 
-**[官網](https://tailremote.com/zh-tw)** &nbsp;·&nbsp; **[文件](https://tailremote.com/zh-tw/docs)** &nbsp;·&nbsp; **[實測第一](https://tailremote.com/blog/fastest-remote-desktop-benchmark)** &nbsp;·&nbsp; **[Mac 實測](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)** &nbsp;·&nbsp; **[贊助](https://buymeacoffee.com/lewisorton)**
+**[上游官網](https://tailremote.com/zh-tw)** &nbsp;·&nbsp; **[上游文件](https://tailremote.com/zh-tw/docs)** &nbsp;·&nbsp; **[上游評測](https://tailremote.com/blog/fastest-remote-desktop-benchmark)** &nbsp;·&nbsp; **[Mac 實測](https://tailremote.com/blog/best-remote-desktop-for-mac-benchmark)** &nbsp;·&nbsp; **[贊助](https://buymeacoffee.com/lewisorton)**
 
 <sub>
 <a href="../../README.md">English</a> ·
@@ -30,7 +28,97 @@
 <a href="README.pt.md">Português</a>
 </sub>
 
-<br /><br />
+</div>
+
+## TailRemote 能做什麼
+
+在需要控制的電腦安裝原生主機端，在另一台電腦、平板或手機的瀏覽器開啟連線位址，無須安裝 TailRemote 檢視端。可以選擇 Tailscale、既有區域網路/VPN，或本分支新增的可選 Cloudflare Direct。
+
+- **畫面與聲音**：硬體 HEVC/H.264 視訊、系統音訊、顯示器選擇與畫質調整，取決於主機硬體及瀏覽器解碼能力。
+- **桌面操作**：鍵盤、滑鼠、觸控、雙向剪貼簿，以及透過 WebRTC 資料通道拖放傳輸檔案。
+- **顯示與自動化**：虛擬顯示器、解析度匹配、多顯示器支援、CLI，以及可選的遠端解鎖輔助服務。
+
+實際能力因系統、瀏覽器、權限和連線模式而異，見 [Windows 主機端說明](../../windows/README.md)、[Linux Wayland 支援矩陣](../../linux/README.md#support-matrix)與 [Cloudflare API 範圍](../CLOUDFLARE-DIRECT.md)。下文上游官網、用戶端、比較與評測作為參考保留，不代表本分支重新實測。
+
+## 選擇連線方式
+
+| 方式 | 適用網路 | 原生主機端 | 瀏覽器控制端前提 | 設定入口 |
+| :--- | :--- | :--- | :--- | :--- |
+| **Tailscale** | 私有 tailnet，可跨網路 | macOS / Windows / Linux Wayland | 已加入同一授權 tailnet，使用主機 HTTPS 位址 | 主機 **Tailscale** 模式 + Tailscale HTTPS 憑證 |
+| **區域網路 / VPN** | 可信區域網路或既有私有 VPN/組網 | macOS / Windows / Linux Wayland | 可存取主機所在網路，持有含驗證的分享連結 | 主機 **LAN / VPN** 模式或 `tailremote direct on` |
+| **Cloudflare Direct** · 可選 | 公網 HTTPS 信令 + 雙方可達的 P2P UDP | **僅 macOS** | 瀏覽器和 viewer 密鑰，無須 Tailscale 用戶端 | 部署自己的 Worker，再設定 Mac **Cloudflare** 模式 |
+
+Windows、Linux 可以作為 Cloudflare 的**瀏覽器控制端**，不代表其原生主機端已實作 Cloudflare 接入。「連線方式」和「更新管道」獨立；軟體更新固定使用本倉庫的 `fork` 管道。
+
+## 快速開始
+
+### 原始碼建置
+
+目前功能位於 `feature/cloudflare-ipv6-direct`。此次沒有發布合格的 2.5.3+ fork 安裝套件，請勿用歷史 v2.5.2 或官方上游套件取代本分支原始碼。
+
+```sh
+git clone --branch feature/cloudflare-ipv6-direct --single-branch https://github.com/later0day/tailremote.git
+cd tailremote
+# macOS Apple Silicon：需要 Xcode/Swift、CMake 和 Ninja
+./tailrtc/scripts/build_mbedtls_min.sh
+./macos/build.sh --release
+```
+
+Mac App 位於 `macos/.build/TailRemote.app`，其中的執行檔也提供 CLI。未安裝 CLI 時，以下 `tailremote` 請替換為對應建置的執行檔。替換既有 App 時保持原簽章身分。其他平台依各自文件建置：
+
+| 主機端 | 要求與建置說明 | 本倉庫安裝套件 |
+| :--- | :--- | :--- |
+| **macOS** | Apple Silicon、macOS 13+ · [原始碼說明](../DEVELOPMENT.md#macos) | [DMG / ZIP](https://github.com/later0day/tailremote/releases) · 未簽章 / ad-hoc |
+| **Windows** | Windows 10 / 11 x64 · [建置說明](../../windows/README.md#command-line-build) | [安裝程式 / 可攜 ZIP](https://github.com/later0day/tailremote/releases) · 未簽章 |
+| **Linux** | Wayland · [建置與桌面支援](../../linux/README.md) | [Arch / Debian 套件](https://github.com/later0day/tailremote/releases) |
+
+### 啟動主機端與授予權限
+
+1. 在要控制的電腦啟動建置的 App。Mac：`open macos/.build/TailRemote.app`；Windows：在已登入桌面執行建置的 `TailRemote.exe`；Linux 依[主機/使用者服務說明](../../linux/README.md)啟動。
+2. macOS 依系統提示為同一個 App 授予**螢幕與系統音訊錄製**、**輔助使用**權限。Linux GNOME/KDE 可能需要本人批准 portal；Windows 擷取和音訊能力取決於顯示卡驅動與系統媒體元件。保持主機端執行。
+3. 選擇下面一種連線方式，在瀏覽器開啟其位址，完成驗證後選擇顯示器並連線。剪貼簿 API 可能要求 HTTPS、瀏覽器權限和使用者手勢；一般 HTTP 區網頁面不屬於安全情境。
+
+### Tailscale：透過私有 tailnet 連線
+
+1. 在主機安裝並登入 Tailscale，讓控制裝置加入同一授權 tailnet。
+2. 在 [Tailscale 管理主控台](https://login.tailscale.com/admin/dns)開啟 **HTTPS Certificates**，在主機選擇 **Tailscale** 模式。
+3. 開啟 TailRemote 顯示的 HTTPS 位址或 QR Code，通常為 `https://<your-machine>.ts.net:7443`。存取邊界由 tailnet 身分與存取規則提供，請只授權預期控制裝置。
+
+網頁使用 TCP **7443**，WebRTC 使用暫時 P2P UDP 連接埠。嚴格的 tailnet 規則/防火牆需允許授權控制端存取這兩條路徑；頁面能開啟不代表媒體已通。
+
+### 區域網路 / VPN：使用既有網路直連
+
+1. 讓主機與控制裝置位於同一可信區網，或透過 Headscale、NetBird、ZeroTier、WireGuard 等私有網路互通。
+2. 在主機視窗選擇 **LAN / VPN**，或啟用既有 Direct Network 監聽：
+
+   ```sh
+   tailremote direct on
+   # 可選指定連接埠：tailremote direct on --port 7444
+   ```
+
+3. 開啟主機介面提供的分享連結/QR Code。預設為 **HTTP 7444**，需要存取碼/token；分享連結含驗證資料，只能私下交付，勿放在截圖或公開日誌。HTTP 不加密網頁和驗證資料，應限於可信區網或加密私有 VPN，不應開放至公網。HTTP 上部分剪貼簿功能受瀏覽器限制，可依介面提示使用手動複製/貼上。
+4. `tailremote direct off` 關閉監聽，`tailremote direct rotate-token` 更換分享憑證。不要關閉驗證或將此 HTTP 連接埠轉發至公網。主機與控制端還需要可達的 WebRTC UDP 路徑。
+
+### Cloudflare Direct：可選 Mac → 瀏覽器
+
+主機端**僅限 macOS**，Windows、Linux、Mac 和手機瀏覽器均可作為控制端。預設關閉，無須 Tailscale 或常駐 `cloudflared`。
+
+1. 依[部署指南](../CLOUDFLARE-DEPLOYMENT.md)使用鎖定的 Wrangler/Bun 和正常 Cloudflare OAuth 部署自己的 Worker、SQLite Durable Object 與 web assets。安全設定不同的 `HOST_SECRET`、`VIEWER_SECRET`，不要放入 URL、命令參數、日誌或倉庫。
+2. 在 Mac 隱藏提示中輸入 host 密鑰，或透過安全 stdin 提供：
+
+   ```sh
+   tailremote cloudflare on --worker https://your-worker.your-subdomain.workers.dev
+   tailremote cloudflare status
+   ```
+
+   保持具備上述權限的 Mac App 執行，**Cloudflare** 頁籤顯示信令狀態和公開網頁入口。它不會隱式開啟 LAN，既有明確 LAN 設定保留；若只使用 Cloudflare，可用 `tailremote direct off` 關閉已啟用的 LAN 監聽。
+3. 在瀏覽器開啟自己的 Worker HTTPS 位址，在登入表單輸入 `VIEWER_SECRET` 後連線。host 重連使登入失效時，重新登入並新建連線。viewer 登出撤銷其 cloud 工作階段；Mac 上 `tailremote cloudflare off` 停止雲端接入。
+
+Mac 出站 **WSS 僅用於驗證、有限 API 和 SDP 信令**，畫面、系統音訊和輸入走 **UDP WebRTC P2P**，無 TURN/SFU/媒體 WebSocket 中繼。IPv6 有界偏好，IPv4 在**同一媒體 UDP socket** 收集真實 STUN 映射；最終由瀏覽器 nomination，不保證 IPv6 必勝或所有 NAT/UDP 網路可通。IPv6 網站 0 分不等於 IPv4 WebRTC 不可用；HTTP/HTTPS 代理能轉發信令，也不代表它承載媒體或證明異網直連。
+
+Cloudflare 只開放[協定中的有限 API](../CLOUDFLARE-DIRECT.md)，不公開原生管理、更新、喚醒或 HTTP 剪貼簿介面。實際操作以主機公布的能力為準，不應假設所有原生管理功能都能透過此模式使用。
+
+<div align="center">
 
 <table>
 <tr><th>Mac 主機端 · Cloudflare 頁籤</th><th>瀏覽器 · 存取密鑰登入</th></tr>
@@ -48,52 +136,34 @@
 <p><img src="../assets/cloudflare-preview/cloudflare-steps.gif" width="900" alt="Mac 主機端與瀏覽器的 Cloudflare Direct 步驟範例：Cloudflare 頁籤、範例 Worker 位址及空密碼登入表單" title="範例：Mac Cloudflare 頁籤、複製範例 Worker 入口、瀏覽器登入表單" /></p>
 <sub>步驟介面範例（中英字幕）：Mac Cloudflare 頁籤 → 複製範例 Worker 位址 → 瀏覽器登入表單。密鑰留空，connected 僅為範例狀態，不代表實網連線或媒體成功。</sub>
 
+
 </div>
 
-<br />
+**Cloudflare 控制路徑：** Worker 提供網頁與驗證/信令，媒體不經 Worker 中繼。
 
-> **Cloudflare Direct：保持 Mac App 執行，在瀏覽器開啟 Worker 位址。** Cloudflare 頁籤顯示信令連線與網頁入口；畫面、聲音和輸入走 UDP WebRTC 直連，對 IPv6 候選有界偏好，並提供 IPv4 STUN 候選；最終由瀏覽器選擇，仍取決於雙方 UDP 可達性。
-
-<br />
-
-## 快速開始
-
-### Cloudflare Direct：Mac → 瀏覽器
-
-連線模式和軟體更新管道不同：Cloudflare/Tailscale/LAN 決定如何連線；更新器固定 `later0day/tailremote`、`fork` 管道，不回退官方套件或鏡像。
-
-先依[原始碼步驟](../../README.md#build-this-fork)建置 `feature/cloudflare-ipv6-direct`；歷史v2.5.2不含目前修正，尚未發布合格2.5.3+套件。依[部署指南](../CLOUDFLARE-DEPLOYMENT.md)用鎖定Wrangler/Bun與OAuth部署自己的Worker、SQLite DO及web assets，安全保存不同的host/viewer密鑰。Mac執行 `tailremote cloudflare on --worker https://your-worker.your-subdomain.workers.dev`，在隱藏提示輸入host密鑰，再正常開啟建置的App並授予錄屏/系統音訊及輔助使用權限。
-
-**Cloudflare**頁籤顯示即時狀態與網頁入口；瀏覽器開啟該HTTPS網址，在密碼框輸入viewer密鑰後連線。host重連使登入失效時重新登入。無須Tailscale或常駐cloudflared；不隱式開LAN，既有明確LAN設定保留。媒體/輸入為UDP WebRTC P2P，IPv6有界優先並以同socket真實STUN映射回退IPv4，最終由瀏覽器nomination；無TURN/SFU/媒體WSS，也不保證所有NAT/UDP環境可通。HTTPS代理不等於媒體異網驗收。
-
-遠端解鎖是SMAppService可選項，目前生產驗收未啟用。開發App仍可顯示2.0.0；更新下限2.5.3、合法套件/SHA與原簽章檢查保留，舊v2.5.2應拒絕。詳見[更新政策](../UPDATING-FORK.md)與[驗證邊界](../CLOUDFLARE-DIRECT-VALIDATION.md#current-source-baseline)。
-
-### 原有 Tailscale / 區域網路方式
-
-請 Agent 先核對本分支的建置與更新說明：
-
-```text
-請閱讀 https://github.com/later0day/tailremote 和 docs/UPDATING-FORK.md。
-僅使用本分支，先核對目前發行說明及原始碼建置要求，再決定安裝。
+```mermaid
+flowchart LR
+    Mac["Mac 主機端"]
+    Relay["Cloudflare Worker + SQLite DO"]
+    Browser["瀏覽器控制端"]
+    Mac -->|出站 WSS：驗證、狀態、有限 API、SDP| Relay
+    Browser <-->|HTTPS：網頁、登入、有限 API、SDP| Relay
+    Mac <-->|UDP WebRTC 直連：畫面、聲音、輸入| Browser
 ```
 
-請先閱讀本分支發行說明和校驗檔案。目前公開 v2.5.2 屬於歷史版本；目前原始碼修正需等待新的審核後發行。
+**遠端解鎖**是可選的輔助服務。macOS 使用正常 SMAppService 批准流程，需要匹配的 App/helper；目前生產驗收未啟用，helper ACK fixture 不代表真實 root helper 已安裝驗證。[權限與恢復說明](../CLOUDFLARE-DEPLOYMENT.md#mac-app-and-browser)。
 
-| 平台 | 系統需求 | 直接下載 |
-| :--- | :--- | :--- |
-| **macOS** | macOS 13.0+ (Apple Silicon) | [本倉庫 DMG / ZIP](https://github.com/later0day/tailremote/releases) · 未簽章 / ad-hoc |
-| **Windows** | Windows 10 / 11 (x64) | [本倉庫安裝程式 / 可攜 ZIP](https://github.com/later0day/tailremote/releases) · 未簽章 |
-| **Linux** | Wayland · Arch (x86_64) · Ubuntu / Debian (amd64 / arm64) | [本倉庫 Arch / deb 套件](https://github.com/later0day/tailremote/releases) · [支援矩陣](../../linux/README.md) |
+### 本倉庫更新管道
 
-1. **安裝主機端** - macOS 將 **TailRemote.app** 拖入 `/Applications` 並授予**螢幕錄製**與**輔助使用**權限；Windows 執行單檔安裝程式（詳見 [windows/README.md](../../windows/README.md)）；Linux (Wayland) 安裝 `.pkg.tar.zst` 或 `.deb` 套件並啟用 `tailremote-host.service`（完整支援矩陣見 [linux/README.md](../../linux/README.md)）。
-2. **啟用 HTTPS Certificates** - 在 [Tailscale 管理主控台](https://login.tailscale.com/admin/dns) 啟用 HTTPS 憑證；或切換為**區域網路 / VPN** 模式，相容本機區網、Headscale、NetBird、ZeroTier 或自建 WireGuard。
-3. **開啟即連** - 在任意瀏覽器開啟 `https://<你的主機名稱>.ts.net:7443`，或掃描 TailRemote 視窗中的 QR Code；無需安裝 TailRemote 檢視端（Tailscale 模式需裝置已加入 tailnet，區域網路 / VPN 模式可直接開啟）。
+更新檢查、發行說明與下載固定 **later0day/tailremote**、**fork** 管道，校驗版本、套件名稱、SHA-256，並保留原簽章與回滾保護，無官方倉庫/CDN fallback。合格版本須 **2.5.3+** 且新於已安裝版本；開發 App 仍可能顯示 **2.0.0**。歷史 v2.5.2 不是合格更新；新發行版發布前請使用原始碼建置。[更新政策](../UPDATING-FORK.md)。
 
-> **嚴格的 Tailscale 權限 / 防火牆：** 網頁介面使用 `tcp:7443`，WebRTC 媒體使用暫時點對點 UDP（`udp:*`）。請同時允許檢視端連往主機端的這兩條通道，避免 ICE 停在 `checking`。
+[驗證紀錄](../CLOUDFLARE-DIRECT-VALIDATION.md#current-source-baseline)區分本機測試、原生平台與外部用戶端媒體驗收；不宣稱異網 Windows 畫面/聲音/鍵鼠或真實 root helper 已通過。Linux 終端 fallback 的歷史失敗繼續保留。
 
 <br />
 
 ## 比較
+
+下表保留上游比較，原「臨時遠端協助」一項描述上游模式；本分支另有上方可選、自行部署且僅 Mac 主機端支援的 Cloudflare 路徑。套件大小和效能數字為上游測量。
 
 <div align="center">
 <picture>
@@ -127,19 +197,13 @@
 
 ## 技術架構
 
-此圖描述 macOS 主機端的 Cloudflare 模式：Worker/SQLite DO 提供網頁、驗證、有限 API 與 SDP；畫面、音訊和輸入保持 P2P。IPv6 候選有界偏好，IPv4 STUN 候選與媒體使用同一 UDP socket，最終由瀏覽器選擇；兩個位址族都不保證可達。不增加 TURN/SFU/媒體中繼。原有 Tailscale、LAN 是另外的連線方式。
+三種連線方式共用原生主機端的系統擷取/輸入 API、可用的硬體 HEVC/H.264 編碼，以及內建 **TailRTC** 的 WebRTC 視訊、音訊和資料通道。瀏覽器解碼畫面，透過 peer connection 回傳操作。
 
-```mermaid
-flowchart LR
-    Mac["Mac 主機端"]
-    Relay["Cloudflare Worker + SQLite DO"]
-    Browser["瀏覽器控制端"]
-    Mac -->|出站 WSS：驗證、狀態、有限 API、SDP| Relay
-    Browser <-->|HTTPS：網頁、登入、有限 API、SDP| Relay
-    Mac <-->|UDP WebRTC 直連：畫面、聲音、輸入| Browser
-```
+- **Tailscale**：瀏覽器透過授權 tailnet 存取主機 HTTPS 信令/API，媒體走該網路的 peer 路徑。
+- **區域網路 / VPN**：瀏覽器直接存取主機含驗證的 HTTP Direct Network 介面，媒體走可達的 LAN/VPN 路徑。
+- **Cloudflare Direct（Mac）**：網頁/控制面經 Worker/DO 和主機出站 WSS，見上方對應小節；媒體仍為 UDP 直連，不加 TURN/SFU/媒體中繼。
 
-下方原生技術堆疊與效能圖保留為上游參考，不是本次 Cloudflare 部署的實測結果。
+下方原生技術堆疊和效能圖作為**上游參考**保留，不是本分支或此次 Cloudflare 部署的實測結果。
 
 <div align="center">
 <picture>
