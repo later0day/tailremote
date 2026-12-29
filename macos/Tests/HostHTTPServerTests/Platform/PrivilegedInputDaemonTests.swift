@@ -507,39 +507,101 @@ final class PrivilegedInputDaemonTests: XCTestCase {
         XCTAssertEqual(lock.withLock { lines }, 1, "never replay an uncertain character")
     }
 
-    func testPartialHelperWritesDeliverExactlyOneCompleteLineBeforeAck() throws {
+    func testPartialHelperWritesDeliverExactlyOneCompleteLineBeforeAck() async throws {
         let path = "/tmp/tr-partial-\(UUID().uuidString.prefix(8)).sock"
         let server = bindUnixServer(at: path)
         XCTAssertGreaterThanOrEqual(server, 0)
         defer { Darwin.close(server); unlink(path) }
-        let ended = expectation(description: "partial writes complete before ACK")
         let payload = Self.makeText("a" + String(repeating: "\u{0301}", count: 30_000))
         let expected = try XCTUnwrap(PrivilegedInputClient.buildForwardLine(
             sessionID: "partial", display: 1, data: payload, acknowledge: true))
-        let expectedObject = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(expected.utf8)) as? NSDictionary)
-        DispatchQueue.global().async {
+        let expectedWire = Data(expected.utf8)
+        let prepared = DispatchSemaphore(value: 0)
+        let reader = Task.detached { () throws -> (bytes: Data, capacity: Int32, queued: Int32,
+            readyAt: UInt64, fullAt: UInt64, lineAt: UInt64, ackAt: UInt64, ackReturnedAt: UInt64) in
+            func require(_ condition: Bool, _ phase: String) throws {
+                guard condition else {
+                    throw NSError(domain: "HelperPositiveFixture", code: Int(errno),
+                        userInfo: [NSLocalizedDescriptionKey: phase])
+                }
+            }
+            var incoming = pollfd(fd: server, events: Int16(POLLIN), revents: 0)
+            try require(Darwin.poll(&incoming, 1, 1_000) == 1, "accept readiness")
             let fd = Darwin.accept(server, nil, nil)
-            guard fd >= 0 else { XCTFail("accept failed"); ended.fulfill(); return }
-            defer { Darwin.close(fd); ended.fulfill() }
+            try require(fd >= 0, "accept")
+            defer { Darwin.close(fd) }
             var noSignal: Int32 = 1
-            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
+            try require(setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size)) == 0, "SO_NOSIGPIPE")
+            var capacity: Int32 = 4096
+            try require(setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &capacity, socklen_t(MemoryLayout<Int32>.size)) == 0, "SO_RCVBUF")
+            var size = socklen_t(MemoryLayout<Int32>.size)
+            try require(getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &capacity, &size) == 0, "receive capacity")
+            var lowWater = capacity
+            try require(setsockopt(fd, SOL_SOCKET, SO_RCVLOWAT, &lowWater, socklen_t(MemoryLayout<Int32>.size)) == 0, "full-buffer readiness")
+            var timeout = timeval(tv_sec: 1, tv_usec: 0)
+            try require(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0, "fixture read timeout")
+            let readyAt = DispatchTime.now().uptimeNanoseconds
+            prepared.signal()
+
+            // Publish only after configuring this private socket. Observe a
+            // full receive window before draining, rather than pacing reads
+            // with scheduler-dependent sleeps inside the client's budget.
+            incoming = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            try require(Darwin.poll(&incoming, 1, 1_000) == 1, "full-buffer wait")
+            var queued: Int32 = 0
+            try require(getsockopt(fd, SOL_SOCKET, SO_NREAD, &queued, &size) == 0, "queued bytes")
+            try require(queued >= capacity && Int(queued) < expectedWire.count, "backpressure before a complete line")
+            let fullAt = DispatchTime.now().uptimeNanoseconds
+            lowWater = 1
+            try require(setsockopt(fd, SOL_SOCKET, SO_RCVLOWAT, &lowWater, socklen_t(MemoryLayout<Int32>.size)) == 0, "drain remaining bytes")
             var bytes = Data()
-            var chunk = [UInt8](repeating: 0, count: 1024)
+            var chunk = [UInt8](repeating: 0, count: 4096)
             while bytes.last != 0x0A {
                 let count = Darwin.read(fd, &chunk, chunk.count)
-                guard count > 0 else { XCTFail("incomplete line"); return }
+                try require(count > 0, "complete line before EOF")
                 bytes.append(contentsOf: chunk.prefix(count))
-                usleep(1_000) // force backpressure across a line larger than the socket buffer
             }
+            let lineAt = DispatchTime.now().uptimeNanoseconds
             let object = (try? JSONSerialization.jsonObject(with: bytes)) as? NSDictionary
-            XCTAssertEqual(object, expectedObject, "partial writes must neither omit nor duplicate payload bytes")
-            XCTAssertEqual(bytes.filter { $0 == 0x0A }.count, 1, "exactly one complete NDJSON line")
+            let expectedFields = try JSONSerialization.jsonObject(with: expectedWire) as? NSDictionary
+            try require(String(data: bytes, encoding: .utf8) != nil && object != nil && object == expectedFields
+                && bytes.filter { $0 == 0x0A }.count == 1, "exact UTF-8 payload in one NDJSON line")
             var ack: UInt8 = 0x06
-            XCTAssertEqual(Darwin.send(fd, &ack, 1, 0), 1)
+            let ackAt = DispatchTime.now().uptimeNanoseconds
+            try require(Darwin.send(fd, &ack, 1, 0) == 1, "ACK after validating the complete line")
+            let ackReturnedAt = DispatchTime.now().uptimeNanoseconds
+            var extra: UInt8 = 0
+            try require(Darwin.read(fd, &extra, 1) == 0, "no extra line after ACK")
+            return (bytes, capacity, queued, readyAt, fullAt, lineAt, ackAt, ackReturnedAt)
         }
-        let client = PrivilegedInputClient(socketPath: path)
-        XCTAssertTrue(client.forward(sessionID: "partial", display: 1, data: payload, waitForAck: true))
-        wait(for: [ended], timeout: 2)
+        var client: PrivilegedInputClient? = PrivilegedInputClient(socketPath: path)
+        var wasPrepared = false
+        var publishedAt: UInt64 = 0
+        let start = DispatchTime.now().uptimeNanoseconds
+        let forwarded = client!.forward(sessionID: "partial", display: 1, data: payload, willSend: {
+            wasPrepared = prepared.wait(timeout: .now() + 1) == .success
+            publishedAt = DispatchTime.now().uptimeNanoseconds
+        }, waitForAck: true)
+        let returnedAt = DispatchTime.now().uptimeNanoseconds
+        client = nil
+        let receipt = try await reader.value
+        let trace: [String: Any] = ["start": start, "prepared": receipt.readyAt, "published": publishedAt,
+            "full": receipt.fullAt, "completeLine": receipt.lineAt, "ackStarted": receipt.ackAt, "ackSent": receipt.ackReturnedAt,
+            "clientReturned": returnedAt, "capacity": receipt.capacity, "queuedBeforeDrain": receipt.queued,
+            "wireBytes": receipt.bytes.count, "payloadBytes": payload.count, "forwarded": forwarded]
+        let traceJSON = try JSONSerialization.data(withJSONObject: trace, options: [.sortedKeys])
+        print("HELPER_POSITIVE_READY " + String(decoding: traceJSON, as: UTF8.self))
+        XCTAssertTrue(wasPrepared)
+        XCTAssertTrue(forwarded)
+        XCTAssertGreaterThanOrEqual(receipt.queued, receipt.capacity, "actual receive backpressure")
+        XCTAssertLessThan(Int(receipt.queued), expectedWire.count, "observe a prefix before the complete line")
+        let object = (try? JSONSerialization.jsonObject(with: receipt.bytes)) as? NSDictionary
+        let expectedObject = try XCTUnwrap(JSONSerialization.jsonObject(with: expectedWire) as? NSDictionary)
+        XCTAssertEqual(object, expectedObject, "partial writes must neither omit nor duplicate payload bytes")
+        XCTAssertEqual(receipt.bytes.filter { $0 == 0x0A }.count, 1, "exactly one complete NDJSON line")
+        let encodedPayload: String = try XCTUnwrap(object?.object(forKey: "payloadB64") as? String)
+        XCTAssertEqual(Data(base64Encoded: encodedPayload), payload, "preserve the original UTF-8 combining sequence")
+        XCTAssertLessThanOrEqual(receipt.ackAt, returnedAt, "forward really waits for the complete-line ACK")
     }
 
     func testLateHelperAckUsesRemainingBudgetAndCannotAcknowledgeNextForward() throws {
