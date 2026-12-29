@@ -2,16 +2,27 @@
 
 ## Current source baseline
 
-<a id="fixes-20261230"></a>
-### 2026-12-30：本轮修复、独立复核与受控回归
+<a id="full-macos-20261230"></a>
+### 2026-12-30 02:15：新隔离fixture的完整默认Mac回归
 
-本轮四项代码修复及三类文档校正已在修复分支整合。**受测代码完整tree为 `3e419c5c6a54bce50f2c7d590bab3bb329550612`**：本地 `42a3d449c7ada1a1f7e5e875c835c4dc67f2c817`、来源 `15162f2959d2a3ef0f56a7c19dcc2b991fb1a043`、[草稿PR3](https://github.com/later0day/tailremote/pull/3)远端代码提交 `37081a8a462c2920cfd88d00510160cbb25b50be` 的完整源tree相同，父链/作者时间等metadata不同，不能称同一commit。Windows实际checkout的PR合成提交 `0c183ddede20b75d4814f956f77eb544166ba810` 含fa0与37081父提交，tree也相同。随后仅追加本节及更新说明的MD变更，**不是一次新测试跑次**。
+完整受测源码为 **`2dc4d5832609865bb2274205410e0a5027bf9cc7`**，已机械整合为主仓修复分支的 **`7eeb4861233d103cdac4e49b9214e1c69706c8f3`**；两者完整tree均为 **`560b5dc5f8744a521d833efae9611a8a72666efa`**，726个tracked输入逐项一致。这是修改13文件后的**新隔离fixture**，不是原ff8未改fixture原样全套通过。
+
+02:13:08–02:15:08+08的正常完整默认入口实际得到 **320个唯一顶层XCTest，320 passed、0 failed、0 skipped，原exit0**；嵌套Python生命周期 **14 tests/OK** 与真实Chrome→本地Worker→Swift的 **8 checks** 分别进入并通过，**不与320相加**。实际平台为macOS15.7.3 arm64、Xcode26.3、Swift6.2.4、SDK26.2。完整日志SHA256：`3f8e1f9f51a1cf75e70acbed5eaf8d1f481daabc57d91adcbe3f4a90673f11b6`。
+
+该版将非被测剪贴板、capture/probe和进程收尾隔离到自有fixture，保留原业务断言、默认测试注册与时限。最小生产DropTarget seam默认仍绑定原 `dropProbe.probe` 委托，路由通过该委托调用；仅测试注入合成结果，不是关闭生产probe或远程可控开关。本节记录已取得的完整回归，不以早期52b的接受替代新增隔离/seam的独立复核，也不预写其新结论。
+
+旧52b的28项定向/Node4、fa0的311以及所有原安全红/CF中间失败仍是各自阶段的记录。此处只证明新隔离版在本机SDK26.2的结果，**不证明线上Xcode16.4/SDK15.5或全部CI通过**；实网媒体、真实签名更新/服务安装、生产root helper等未验边界保持。后续线上真实执行见[PR3 Checks](https://github.com/later0day/tailremote/pull/3/checks)，不从本地回归推定App/helper/Worker已安装或部署。
+
+<a id="fixes-20261230"></a>
+### 2026-12-30早期阶段：定向Mac、Windows原生与独立复核
+
+该早期阶段的四项代码修复及三类文档校正已在修复分支整合。**该阶段受测代码完整tree为 `3e419c5c6a54bce50f2c7d590bab3bb329550612`**：本地 `42a3d449c7ada1a1f7e5e875c835c4dc67f2c817`、来源 `15162f2959d2a3ef0f56a7c19dcc2b991fb1a043`、[草稿PR3](https://github.com/later0day/tailremote/pull/3)远端代码提交 `37081a8a462c2920cfd88d00510160cbb25b50be` 的完整源tree相同，父链/作者时间等metadata不同，不能称同一commit。Windows实际checkout的PR合成提交 `0c183ddede20b75d4814f956f77eb544166ba810` 含fa0与37081父提交，tree也相同。随后c325阶段只追加两份MD，不把文档变更本身当新测试结果；后续新隔离版完整Mac结果另见[02:15小节](#full-macos-20261230)。
 
 独立复核已分别接受Mac固定 `52b37981115501f96155f7d6a3ba67ce355d4b17` 的实现/受控覆盖，以及Windows固定15162的完整Job成员列表、共享确认期限与回归设计。Mac生产/fixture构建输入在上述整合tree中不变；新的Windows算法不借用旧8017静态接受或Mac结果当作原生验收。
 
 | 对象与真实跑次 | 实际结果 | 覆盖界限 |
 |---|---|---|
-| Mac固定52b定向回归 | 原exit0；**28个唯一XCTest**：6 admission/期限、3来源隔离、10既有Cloud撤销/TTL、9既有HTTP；另有Node ready/EOF契约 **4/4，exit0** | macOS arm64、Xcode26.3/SDK26.2；验证共享64槽/绝对header预算、LAN off/rotate不误关Cloud和真实fixture收尾。**本轮默认完整Mac套件未跑**，不能拼旧311/77/38，也不替代线上Xcode16.4/SDK15.5。 |
+| 早期Mac固定52b定向回归 | 原exit0；**28个唯一XCTest**：6 admission/期限、3来源隔离、10既有Cloud撤销/TTL、9既有HTTP；另有Node ready/EOF契约 **4/4，exit0** | macOS arm64、Xcode26.3/SDK26.2；验证共享64槽/绝对header预算、LAN off/rotate不误关Cloud和真实fixture收尾。**该52b阶段未跑默认完整Mac套件**；后续2dc隔离版320结果另列，不拼旧311/77/38，也不替代线上Xcode16.4/SDK15.5。 |
 | [Windows run 52571372946](https://github.com/later0day/tailremote/actions/runs/52571372946) / [job 162664067466](https://github.com/later0day/tailremote/actions/runs/52571372946/job/162664067466) | 原生MSVC **19.52.37032.0**、SDK **10.0.26100.0**；**24个CTest全部通过**（23旧目标+1个含20场景的正式transaction目标，不能再加20成44）；HTTP **36/36 OK**，job/全部steps success | 直接编译生产TU，受控故障注入验证F3回滚/不混合启动、F4自有child/Job确认及保留恢复材料；不是实际签名更新安装或服务部署。 |
 | 同run打包与提取 | native setup及tar.exe ZIP提取验证 **PASS，9项SHA256匹配**；两项artifact上传成功 | setup **547,328 bytes**，超500,000字节软guideline，日志有警告；**不称体积预算通过**。提取兼容性不等于生产UpdaterApply真实安装通过，也未发布Release资产。 |
 
@@ -20,7 +31,8 @@ Windows原日志绑定的checkout后CRLF SHA256：生产文件 `310cdb14b8c907ec
 - F3受控复制失败实际恢复为3旧/0新、host/service启动请求0；rollback本身失败时保备份且不启动。不是掉电原子事务或自动崩溃恢复保证。
 - F4正常对照与额外成员/截断列表API负控通过；测试截短主wait时真实观测109ms、keeper退出1067、文件字节4→4；这些不是生产超时常数。未知Job状态仍保目录。安全summary三条件满足、`NATIVE_REGRESSION_PASS`/exit0；不把API负控称真实多后代退役验证。
 - 首轮[run 52567055207](https://github.com/later0day/tailremote/actions/runs/52567055207)的真实FAIL保留：23旧目标通过、F4正常对照失败，HTTP/打包跳过。新run由正常追加源码触发，不是把旧run重跑改绿；[旧PR2](https://github.com/later0day/tailremote/pull/2)的预期exit3诊断及Mac安全红/CF中间失败也保留，不计作正式通过。
-- 01:19+08的已读收据中，Windows新run成功，但[CI Checks 52571372804](https://github.com/later0day/tailremote/actions/runs/52571372804)为queued，**不是全部CI通过**。本次未重查其终态。MD增量不匹配Windows工作流的paths；CI Checks的PR触发器无路径过滤，正常同步仍会自动触发，该新运行未在本文验收。代码结果复用上述同输入run，不以无新Windows run或新CI尚无结果称新pass。
+- 01:19+08的旧收据中，[CI Checks 52571372804](https://github.com/later0day/tailremote/actions/runs/52571372804)为queued；只保留为当时时点，不当作持续的当前状态。后续**02:08固定收据**对应PR3 head `c32596517ef8a86d1d20d9853ade357e3e71d963`：自动触发的[Windows run 52576198796](https://github.com/later0day/tailremote/actions/runs/52576198796)为success（本条仅API job/step结论，未重新统计24/36或包体积）；[CI Checks 52576198955](https://github.com/later0day/tailremote/actions/runs/52576198955)七个job成功，唯一未成功的[Mac job 162681072429](https://github.com/later0day/tailremote/actions/runs/52576198955/job/162681072429)因hosted runner未分配而取消，runner_id=0、steps为空。该run总体failure不是Mac代码执行失败，也没有实际Xcode/SDK可报告；不是全部CI通过。它是固定历史收据，后续线上状态见PR3 Checks。
+- **触发判断更正**：此前仅看最近两次commit的两MD增量、据此判断Windows paths不触发是错误的。[GitHub官方规则](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#git-diff-comparisons)明确PR paths使用相对base的累计three-dot diff，不是最近一次两点差分。本PR累计差异仍含 `windows/**`，所以c325的两MD追加也实际触发了上述Windows run。受测代码输入未变与workflow会被触发是两回事；不据此手动重跑或推定未来run结果。
 - 代码仍在 `fix/global-findings-20261229` / 草稿PR3，**未合并main（main仍fa0）**，未安装App/helper、部署Worker或发行更新包。真实更新/服务安装、生产root helper、实网媒体和host WSS故障恢复等未验边界保留。
 
 ### 2026-12-29：已合并源码与修复前验证

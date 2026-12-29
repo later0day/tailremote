@@ -91,6 +91,11 @@ final class DropTargetTests: XCTestCase {
     @MainActor
     func testDropTargetEndpointValidatesCoordsAndReturnsPayload() async throws {
         let host = HostController()
+        var probes: [(Double, Double)] = []
+        host.dropTargetAction = { x, y, _ in
+            probes.append((x, y))
+            return DropTargetResult(kind: "downloads", label: "Fixture Downloads")
+        }
 
         // Missing query params -> 400.
         let badGet = HostRequest(
@@ -121,6 +126,7 @@ final class DropTargetTests: XCTestCase {
         )
         let nanGetResp = await host.handle(nanGet)
         XCTAssertEqual(nanGetResp.status, 400)
+        XCTAssertTrue(probes.isEmpty, "Invalid coordinates must not reach the window probe")
 
         // Valid GET -> 200 with kind, label, pasteShortcut.
         let okGet = HostRequest(
@@ -155,6 +161,8 @@ final class DropTargetTests: XCTestCase {
         )
         let okPostResp = await host.handle(okPost)
         XCTAssertEqual(okPostResp.status, 200)
+        XCTAssertEqual(probes.map { $0.0 }, [0.5, 0.25])
+        XCTAssertEqual(probes.map { $0.1 }, [0.5, 0.75])
     }
 
     func testParseRFC3339AndRelativeTime() async {

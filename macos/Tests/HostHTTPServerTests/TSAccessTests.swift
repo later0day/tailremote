@@ -282,6 +282,8 @@ final class TSAccessTests: XCTestCase {
 
         let model = HubViewModel(
             host: host,
+            initialStatus: .init(screenRecording: true, launchAtLogin: false),
+            savedShareTab: nil,
             onSyncTailnet: { done in syncCalls += 1; done() },
             onOpenPeer: { _ in },
             onPeersUpdated: { _ in },
@@ -316,6 +318,8 @@ final class TSAccessTests: XCTestCase {
         var modelRef: HubViewModel?
         let model = HubViewModel(
             host: host,
+            initialStatus: .init(screenRecording: true, launchAtLogin: false),
+            savedShareTab: nil,
             onSyncTailnet: { done in
                 syncCalls += 1
                 if modelRef?.discovering == true { sawDiscoveringTrue = true }
@@ -357,6 +361,8 @@ final class TSAccessTests: XCTestCase {
         var modelRef: HubViewModel?
         let model = HubViewModel(
             host: host,
+            initialStatus: .init(screenRecording: true, launchAtLogin: false),
+            savedShareTab: nil,
             onSyncTailnet: { done in
                 syncCalls += 1
                 if modelRef?.discovering == true { sawDiscoveringTrue = true }

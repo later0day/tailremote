@@ -34,6 +34,8 @@ final class HostController {
         guard let self else { return false }
         return await self.dropProbe.pasteAt(normX: normX, normY: normY, displayID: displayID)
     }
+    lazy var dropTargetAction: @MainActor (Double, Double, CGDirectDisplayID) async -> DropTargetResult =
+        dropProbe.probe(normX:normY:displayID:)
     var deviceName: String { Host.current().localizedName ?? "Mac" }
     var access: TSAccess?
     var peersDiscoverer: (@Sendable ([TSAccess.Node], Bool) async throws -> [[String: Any]])?

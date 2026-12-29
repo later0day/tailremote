@@ -359,7 +359,7 @@ extension HostController {
             throw PlatformError("Supply finite x and y coordinates.", status: 400)
         }
         let displayID = displayParam.flatMap { displays.resolve($0) } ?? CGMainDisplayID()
-        let probed = await dropProbe.probe(normX: normX, normY: normY, displayID: displayID)
+        let probed = await dropTargetAction(normX, normY, displayID)
         if probed.kind == "folder", let folderPath = probed.path {
             transfer.registerProbedFolder(folderPath)
         }

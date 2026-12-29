@@ -172,6 +172,8 @@ final class TSAccessTUNTests: XCTestCase {
         _ = NSApplication.shared
         let model = HubViewModel(
             host: HostController(),
+            initialStatus: .init(screenRecording: true, launchAtLogin: false),
+            savedShareTab: nil,
             onSyncTailnet: { $0() },
             onOpenPeer: { _ in },
             onPeersUpdated: { _ in },

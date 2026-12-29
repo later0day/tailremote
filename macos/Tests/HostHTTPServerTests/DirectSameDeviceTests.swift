@@ -11,6 +11,7 @@ final class DirectSameDeviceTests: XCTestCase {
     override func tearDown() async throws {
         if let server { await server.stop() }
         runTask?.cancel()
+        _ = await runTask?.result
         server = nil
         runTask = nil
         if let root { try? FileManager.default.removeItem(at: root) }
@@ -251,7 +252,7 @@ final class DirectSameDeviceTests: XCTestCase {
 
     @MainActor
     func testSameDeviceCoexistenceAndCrossDeviceTakeover() async throws {
-        let host = HostController()
+        let host = try makeCaptureIsolatedHost()
         let token = "A3K9M7"
         host.directConfig = DirectNetworkConfig(enabled: true, port: 7444, token: token)
         defer { host.media.endDirectViewers() }
