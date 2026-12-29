@@ -63,7 +63,9 @@
 规则：
 - 帧上限 **256 KiB**；超限视为协议错误，Mac 断开重连，Worker 关闭连接。
 - 在途请求（已收到 request 未回 response）最多 **8** 个/host；超限 Worker 回浏览器 429 或排队，Mac 端同样拒绝并回 `error` 帧 `code:"busy"`。
+- Worker 在读取 body 之前预留请求槽位，并将读取纳入同一总截止；客户端取消、撤销、到期或换 host 会取消 reader/请求并释放预留。每 viewer 另有 **8** 个媒体槽位，累计已绑定和正在创建的 offer 一起计数；Worker 转发前与 Mac 创建 RTC 前各自原子检查。超限在创建前回 429，不返回未绑定的成功 SDP。
 - 超时：普通请求 **10s**，`/api/offer` **30s**（Worker 端 HTTP 超时；Mac 端遵守帧内较短的 `timeoutMs`，普通请求上限 10s、offer 上限 30s，超时回 504 response）。未知 `rid` 的迟到 response 由 Worker 丢弃（幂等）。
+- 请求取消/超时只销毁本请求预留或创建的 RTC，不能撤销 viewer 共享 lease 或其余会话；真实 viewer 撤销/到期仍不可续活，继续执行 v2 revoke/ACK 和 epoch/revision/owner 栅栏。
 - 未知 `type` 或 `v != 2` → `error` 帧并断开。
 - Worker 下发的 `path` 限定白名单（§5）；白名单外一律不转发（Worker 拒绝在先；Mac 端适配层也独立校验，双保险）。
 
@@ -92,6 +94,7 @@
 | `/api/relay/sessions/<id>` | DELETE | 会话 | 关闭会话（对应现有 DELETE 路由） |
 
 - Worker 下发原生 path 对应：`POST /api/offer`、`POST /api/sessions/<id>/<action>`、`DELETE /api/sessions/<id>`。**action 名以上述为准（已按现有 API 核对：`HostControllerRoutes.handleSessionPost` 支持 audio/stream/display）。**
+- 浏览器按创建时的模式与 origin 保存退役目标，cloud 的 stop/reconnect/pagehide/迟到 answer 均 DELETE `/api/relay/sessions/<id>`，pagehide 保留 keepalive；普通退役识别非 2xx。DO 仅对已经绑定到当前 viewer 的 DELETE 将 native 404 当作幂等成功（204）并释放槽位；未知/别人的 ID 仍 403，native 401/403 不释放绑定。
 - **严格会话归属**：Worker 在 request 帧携带 `viewerId`（该 viewer 会话的 opaque id）；Mac 端以 viewerId 绑定会话所有权，A 会话不能修改/关闭 B 会话的媒体会话（见 §7）。
 - **明确不代理**：`/api/status` 全量、`/api/peers`、`/api/wake`、`/api/clipboard`、`/api/control-state`、display/display-mode/display-delete、update、任意其它 URL。host-status 一律取 hello/status 快照，不做 `/api/status` 转发。额外元数据为 `hostOnline` 和当前登录会话的 `viewerId`。loopback 管理接口（localKey 面）绝不暴露。
 - Worker 不得把浏览器请求当作来自 Mac 本机（`X-Forwarded-For` 等不可信）。
@@ -142,7 +145,9 @@ screenRecording, accessibility, sessionLocked?, lastSessionError?(截断200字�
 - 升级鉴权用 Bearer 头常量时间/摘要比较（Worker 端比较 SHA-256 摘要）；Mac 端不校验 viewer 凭据（信任已鉴权 WSS 通道 + viewerId 归属）。
 - Mac 端请求适配层独立执行白名单与归属校验（不依赖 Worker 单侧）；绝不把 Worker 请求当 local/loopback，不用改 clientIP 字符串绕过身份逻辑——cloud 身份显式建模（§7）。
 - 仅标准 TLS 与既有系统库；帧上限 256 KiB；在途上限 8；短超时。
+- 文本注入在每个字符开始检查 stop/lease，已经发出的 keydown 必须完成配对 keyup。SecureEventInput 转发逐字符等待 helper 实际 dispatch 的 ACK 后再检查授权；本地 IPC 读写等待最多 250ms，缺 ACK 不重放、不退回可能重复的普通输入。旧 helper 不支持 ACK 时该文本转发失败关闭，需要使用配套 helper；此边界不是绝对的系统事件完成时延承诺。held 释放不受新事件拒绝条件阻挡。
 - 不得在文档/代码/日志输出任何 Cloudflare API token、GitHub 密钥、密码。
+- Linux 显式 Direct 启动日志不显示 token 或含 token 的分享 URL；单独显式取 token 的用户命令不因此改变。
 
 ## 11. 本地验证与部署准备
 

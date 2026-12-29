@@ -156,6 +156,11 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     var releasePrivilegedInput: (String) -> Void = {
         PrivilegedInputClient.shared.release(sessionID: $0)
     }
+    // One acknowledged character at a time: a long text frame must not be
+    // queued in the helper after the originating session has been revoked.
+    var forwardPrivilegedText: (String, CGDirectDisplayID, Data) -> Bool = {
+        PrivilegedInputClient.shared.forward(sessionID: $0, display: $1, data: $2, waitForAck: true)
+    }
     var currentDisplayID: CGDirectDisplayID { Self.perform { display } }
 
     init(display: CGDirectDisplayID) {
@@ -197,6 +202,8 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     }
 
     func stop() {
+        // Signal synchronously so an already executing text batch observes it.
+        stopped = true
         Self.queue.async { [self] in
             textFocus.cancel()
             stopped = true
@@ -259,6 +266,21 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
             let frame = BinaryInputFrame.decode(bytes)
             if let frame, case .key(_, _, _, "HangulMode") = frame {
                 handleBinary(frame)
+                return
+            }
+            if isSecureEventInputEnabled(), let frame, case .text(let text) = frame {
+                for character in text {
+                    guard !stopped, cloudLease?.isValid != false else { break }
+                    let bytes = Array(String(character).utf8)
+                    guard bytes.count <= Int(UInt16.max) else { break }
+                    let count = UInt16(bytes.count)
+                    let payload = Data([0x07, UInt8(count & 0xff), UInt8(count >> 8)] + bytes)
+                    forwardedToDaemon = true
+                    guard forwardPrivilegedText(sessionID, display, payload) else { break }
+                }
+                // A completed keyDown/keyUp pair is allowed to finish. Only
+                // after its ACK can another character pass the lease check.
+                if stopped || cloudLease?.isValid == false { releaseHeldOnQueue() }
                 return
             }
             if isSecureEventInputEnabled(),
@@ -590,6 +612,7 @@ final class PlatformInputSession: NSObject, @unchecked Sendable {
     private func postText(_ text: String) {
         let layoutMap = Self.currentKeyboardLayoutASCIIMap()
         for character in text {
+            guard !stopped, cloudLease?.isValid != false else { return }
             if let stroke = Self.resolveASCIITextKeyStroke(for: character, layoutMap: layoutMap) {
                 for down in [true, false] {
                     guard let event = CGEvent(keyboardEventSource: nil, virtualKey: stroke.keyCode, keyDown: down) else { return }

@@ -50,13 +50,15 @@ final class PrivilegedInputClient: @unchecked Sendable {
     static func buildForwardLine(
         sessionID: String,
         display: CGDirectDisplayID,
-        data: Data
+        data: Data,
+        acknowledge: Bool = false
     ) -> String? {
         guard BinaryInputFrame.decode(data) != nil else { return nil }
         return encodeNDJSONEnvelope([
             "session": sessionID,
             "display": display,
             "payloadB64": data.base64EncodedString(),
+            "ack": acknowledge,
         ])
     }
 
@@ -64,12 +66,13 @@ final class PrivilegedInputClient: @unchecked Sendable {
         sessionID: String,
         display: CGDirectDisplayID,
         data: Data,
-        willSend: (() -> Void)? = nil
+        willSend: (() -> Void)? = nil,
+        waitForAck: Bool = false
     ) -> Bool {
-        guard let line = Self.buildForwardLine(sessionID: sessionID, display: display, data: data) else {
+        guard let line = Self.buildForwardLine(sessionID: sessionID, display: display, data: data, acknowledge: waitForAck) else {
             return false
         }
-        return sendLine(line, willSend: willSend)
+        return sendLine(line, willSend: willSend, waitForAck: waitForAck)
     }
 
     func release(sessionID: String) {
@@ -110,7 +113,8 @@ final class PrivilegedInputClient: @unchecked Sendable {
     private func sendLine(
         _ line: String,
         connectIfNeeded: Bool = true,
-        willSend: (() -> Void)? = nil
+        willSend: (() -> Void)? = nil,
+        waitForAck: Bool = false
     ) -> Bool {
         return lock.withLock {
             if fd >= 0 && isSocketDisconnectedLocked() {
@@ -120,8 +124,15 @@ final class PrivilegedInputClient: @unchecked Sendable {
                 guard connectIfNeeded, connectLocked() else { return false }
             }
             willSend?()
-            if sendBytesLocked(line) { return true }
+            if sendBytesLocked(line) {
+                guard waitForAck else { return true }
+                var ack: UInt8 = 0
+                if Darwin.recv(fd, &ack, 1, 0) == 1 && ack == 0x06 { return true }
+                closeConnectionLocked()
+                return false // never replay a possibly executed character
+            }
             closeConnectionLocked()
+            if waitForAck { return false }
             guard connectIfNeeded, connectLocked() else { return false }
             guard sendBytesLocked(line) else {
                 closeConnectionLocked()
@@ -138,6 +149,9 @@ final class PrivilegedInputClient: @unchecked Sendable {
         guard sock >= 0 else { return false }
         var nosigpipe: Int32 = 1
         setsockopt(sock, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, socklen_t(MemoryLayout<Int32>.size))
+        var timeout = timeval(tv_sec: 0, tv_usec: 250_000)
+        setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let path = socketPath
@@ -577,6 +591,10 @@ enum PrivilegedInputDaemon {
         onDispatch: (String, CGDirectDisplayID, Data) -> Void,
         onReleaseAll: () -> Void
     ) {
+        // ACK writes must not terminate the helper when the caller times out
+        // or is revoked/disconnected during dispatch.
+        var noSignal: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
         registry?.register(fd: fd, peerUID: peerUID)
         defer {
             registry?.unregister(fd: fd)
@@ -620,6 +638,10 @@ enum PrivilegedInputDaemon {
                 let displayID = CGDirectDisplayID(rawDisplay.uint32Value)
                 let sessionKey = (obj["session"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "display-\(displayID)"
                 onDispatch(sessionKey, displayID, payloadData)
+                if obj["ack"] as? Bool == true {
+                    var ack: UInt8 = 0x06
+                    guard Darwin.send(fd, &ack, 1, 0) == 1 else { active = false; break }
+                }
             }
         }
         onReleaseAll()
