@@ -48,6 +48,21 @@ enum ForkUpdatePolicy {
         }
     }
 
+    static var currentMacPlatform: String {
+        #if arch(arm64)
+        return "macos-arm64"
+        #else
+        return "macos-x86_64"
+        #endif
+    }
+
+    static func validatesRelease(_ release: UpdateRelease) -> Bool {
+        let names = assetNames(platform: currentMacPlatform, version: release.version)
+        return supports(release.version) && validSHA256(release.sha256) &&
+            !release.urls.isEmpty && release.urls.count <= 4 &&
+            release.urls.allSatisfy { assetURL($0, version: release.version, names: names) }
+    }
+
     static func validates(_ asset: UpdateManifest.PlatformAsset, platform: String, version: String) -> Bool {
         let names = assetNames(platform: platform, version: version)
         guard asset.version == nil || asset.version == version,
@@ -171,7 +186,8 @@ struct UpdateManifest: Sendable {
         self.notes = dict["notes"] as? String
         self.notesI18n = dict["notesI18n"] as? [String: String]
         self.platforms = parsedPlatforms
-        guard assetForCurrentMac() != nil else {
+        guard let currentAsset = assetForCurrentMac(),
+              ForkUpdatePolicy.validates(currentAsset, platform: ForkUpdatePolicy.currentMacPlatform, version: version) else {
             throw NSError(domain: "TailRemoteUpdater", code: 1, userInfo: [NSLocalizedDescriptionKey: "The fork manifest has no package for this Mac."])
         }
     }

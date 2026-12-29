@@ -1,4 +1,5 @@
 #include "tr_json.h"
+#include "host/tr_update.h"
 #include "tr_settings.h"
 
 #include <arpa/inet.h>
@@ -40,7 +41,8 @@ typedef struct {
 typedef struct {
     int srv_fd;
     atomic_bool stop;
-    const char *body;
+    _Atomic(const char *) body;
+    atomic_int requests;
 } http_stub_t;
 
 static struct {
@@ -271,13 +273,21 @@ static void *http_stub_thread(void *arg) {
         if (cfd < 0) continue;
         char req[1024];
         (void)recv(cfd, req, sizeof(req), 0);
-        const char *body = st->body ? st->body : "{}";
-        char resp[1024];
+        atomic_fetch_add(&st->requests, 1);
+        const char *body = atomic_load(&st->body);
+        if (!body) body = "{}";
+        char resp[8192];
         int n = snprintf(resp, sizeof(resp),
                          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                          "Content-Length: %zu\r\nConnection: close\r\n\r\n%s",
                          strlen(body), body);
-        if (n > 0) (void)send(cfd, resp, (size_t)n, 0);
+        if (n <= 0 || (size_t)n >= sizeof(resp)) { close(cfd); continue; }
+        size_t sent = 0;
+        while (sent < (size_t)n) {
+            ssize_t written = send(cfd, resp + sent, (size_t)n - sent, 0);
+            if (written <= 0) break;
+            sent += (size_t)written;
+        }
         close(cfd);
     }
     return NULL;
@@ -696,6 +706,27 @@ static void test_wake_validation(const char *bin, const char *path_nosd) {
     CHECK(strstr(r.err, "198.51.100.0/24") != NULL);
 }
 
+static const char kCliForkFixture[] = "{\"repository\":\"later0day/tailremote\",\"channel\":\"fork\",\"version\":\"9.9.9\",\"notes\":\"Linux update notifications and bug fixes.\",\"platforms\":{\"linux-arch-x86_64\":{\"version\":\"9.9.9\",\"urls\":[\"https://github.com/later0day/tailremote/releases/download/v9.9.9/tailremote-9.9.9-1-x86_64.pkg.tar.zst\"],\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"linux-deb-amd64\":{\"version\":\"9.9.9\",\"urls\":[\"https://github.com/later0day/tailremote/releases/download/v9.9.9/tailremote_9.9.9_amd64.deb\"],\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"},\"linux-deb-arm64\":{\"version\":\"9.9.9\",\"urls\":[\"https://github.com/later0day/tailremote/releases/download/v9.9.9/tailremote_9.9.9_arm64.deb\"],\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"}}}";
+
+static void write_update_curl_shim(const char *path, const char *real_curl, uint16_t port) {
+    /* Only the test process substitutes transport. The product still receives
+     * the canonical HTTPS URL and runs its unmodified channel/hash parser. */
+    char script[4096];
+    snprintf(script, sizeof(script),
+        "#!/usr/bin/python3\nimport os,sys,urllib.request,urllib.error\n"
+        "if sys.argv[-1] != '" TR_UPDATE_DEFAULT_URL "':\n"
+        " os.execv('%s',['%s']+sys.argv[1:])\n"
+        "opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
+        "try:\n r=opener.open('http://127.0.0.1:%u/latest.json',timeout=2)\n"
+        "except urllib.error.HTTPError as error:\n r=error\n"
+        "except OSError:\n sys.exit(1)\n"
+        "sys.stdout.buffer.write(r.read())\n"
+        "sys.stdout.write('\\nTAILREMOTE_HTTP_STATUS='+str(r.code)+'\\nTAILREMOTE_REDIRECT=\\n')\n",
+        real_curl, real_curl, (unsigned)port);
+    (void)unlink(path);
+    write_file(path, script, 0755);
+}
+
 static void test_update_check(const char *bin, const char *path_nosd) {
     cmd_result_t r;
     const char *a_help[] = { "update", "--help", NULL };
@@ -708,52 +739,77 @@ static void test_update_check(const char *bin, const char *path_nosd) {
     CHECK(r.exit_code == 1);
     CHECK(strstr(r.err, "Unknown option: --bogus") != NULL);
 
-    uint16_t closed_port = pick_unused_port();
-    char url_env[128], path_env[320];
-    snprintf(url_env, sizeof(url_env), "TAILREMOTE_UPDATE_URL=http://127.0.0.1:%u/latest.json",
-             (unsigned)closed_port);
+    char url_env[256], path_env[320], curl_path[512];
     snprintf(path_env, sizeof(path_env), "PATH=%s", path_nosd);
-    const char *env_offline[] = { url_env, path_env, NULL };
+    snprintf(curl_path, sizeof(curl_path), "%s/curl", path_nosd);
+    const char *curl_real = access("/usr/bin/curl", X_OK) == 0 ? "/usr/bin/curl" : "/bin/curl";
     const char *a_check[] = { "update", "--check", NULL };
-    run_cli(bin, a_check, env_offline, &r);
+    const char *env[] = { url_env, path_env, NULL };
+
+    /* Approved endpoint + unavailable disposable transport is a fetch error. */
+    write_update_curl_shim(curl_path, curl_real, pick_unused_port());
+    snprintf(url_env, sizeof(url_env), "TAILREMOTE_UPDATE_URL=%s", TR_UPDATE_DEFAULT_URL);
+    run_cli(bin, a_check, env, &r);
     CHECK(r.exit_code == 1);
     CHECK(strstr(r.err, "Could not check for updates.") != NULL);
 
     int srv = socket(AF_INET, SOCK_STREAM, 0);
     CHECK(srv >= 0);
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
+    struct sockaddr_in addr = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
     CHECK(bind(srv, (struct sockaddr *)&addr, sizeof(addr)) == 0);
     CHECK(listen(srv, 4) == 0);
     socklen_t alen = sizeof(addr);
     CHECK(getsockname(srv, (struct sockaddr *)&addr, &alen) == 0);
-    uint16_t srv_port = ntohs(addr.sin_port);
-
+    uint16_t port = ntohs(addr.sin_port);
     g_clean.stub.srv_fd = srv;
     atomic_store(&g_clean.stub.stop, false);
-    g_clean.stub.body = "{\"version\":\"1.0.0\"}";
+    atomic_store(&g_clean.stub.requests, 0);
+    atomic_store(&g_clean.stub.body, kCliForkFixture);
     CHECK(pthread_create(&g_clean.stub_th, NULL, http_stub_thread, &g_clean.stub) == 0);
     g_clean.stub_started = true;
+    write_update_curl_shim(curl_path, curl_real, port);
 
-    snprintf(url_env, sizeof(url_env), "TAILREMOTE_UPDATE_URL=http://127.0.0.1:%u/latest.json",
-             (unsigned)srv_port);
-    const char *env_live[] = { url_env, path_env, NULL };
+    /* Unsafe HTTP overrides must fail before even the test transport is called. */
+    snprintf(url_env, sizeof(url_env), "TAILREMOTE_UPDATE_URL=http://127.0.0.1:%u/latest.json", port);
+    run_cli(bin, a_check, env, &r);
+    CHECK(r.exit_code == 1);
+    CHECK(strstr(r.err, "Could not check for updates.") != NULL);
+    CHECK(atomic_load(&g_clean.stub.requests) == 0);
 
-    run_cli(bin, a_check, env_live, &r);
-    CHECK(r.exit_code == 0);
-    CHECK(strstr(r.out, "Up to date") != NULL);
+    snprintf(url_env, sizeof(url_env), "TAILREMOTE_UPDATE_URL=%s", TR_UPDATE_DEFAULT_URL);
+    atomic_store(&g_clean.stub.body, "{\"version\":\"1.0.0\"}");
+    run_cli(bin, a_check, env, &r);
+    CHECK(r.exit_code == 1);
+    CHECK(strstr(r.err, "Could not check for updates.") != NULL);
+    CHECK(strstr(r.out, "Up to date") == NULL);
 
-    g_clean.stub.body =
-        "{\"version\":\"9.9.9\","
-        "\"releaseUrl\":\"https://github.com/LewisOrton/tailremote/releases/tag/v9.9.9\"}";
-    run_cli(bin, a_check, env_live, &r);
+    atomic_store(&g_clean.stub.body, kCliForkFixture);
+    run_cli(bin, a_check, env, &r);
     CHECK(r.exit_code == 0);
     CHECK(strstr(r.out, "Current:") != NULL);
     CHECK(strstr(r.out, "Latest:   9.9.9") != NULL);
-    CHECK(strstr(r.out, "Release:  https://github.com/LewisOrton/tailremote/releases/tag/v9.9.9") != NULL);
+    CHECK(strstr(r.out, "Release:  " TR_UPDATE_RELEASE_BASE "/tag/v9.9.9") != NULL);
+    CHECK(strstr(r.out, "Command:") != NULL);
+    CHECK(strstr(r.out, "sha256sum -c -") != NULL);
+    CHECK(strstr(r.out, "LewisOrton") == NULL);
+    CHECK(strstr(r.out, "dl.tailremote.com") == NULL);
+
+    char missing_hash[sizeof(kCliForkFixture)];
+    memcpy(missing_hash, kCliForkFixture, sizeof(missing_hash));
+    for (char *key = missing_hash; (key = strstr(key, "\"sha256\"")) != NULL; key += 8)
+        memcpy(key + 1, "badsha", 6);
+    atomic_store(&g_clean.stub.body, missing_hash);
+    run_cli(bin, a_check, env, &r);
+    CHECK(r.exit_code == 1);
+    CHECK(strstr(r.out, "Command:") == NULL);
+    CHECK(strstr(r.err, "Could not check for updates.") != NULL);
+
+    atomic_store(&g_clean.stub.stop, true);
+    CHECK(pthread_join(g_clean.stub_th, NULL) == 0);
+    g_clean.stub_started = false;
+    close(srv); g_clean.stub.srv_fd = -1;
+    CHECK(unlink(curl_path) == 0);
+    CHECK(symlink(curl_real, curl_path) == 0);
 }
 
 int main(int argc, char **argv) {

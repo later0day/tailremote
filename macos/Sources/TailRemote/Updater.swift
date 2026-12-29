@@ -302,22 +302,21 @@ final class AppUpdater {
         guard let selected = asset.preferredDownload(supportsArm64Xz: Self.supportsArm64XzOTA(osVersion: osVersion)) else {
             return nil
         }
-        return UpdateRelease(
+        let release = UpdateRelease(
             version: version,
             notes: manifest.localizedNotes(for: AppLanguage.shared.resolvedCode),
             urls: selected.urls,
             sha256: selected.sha256
         )
+        return ForkUpdatePolicy.validatesRelease(release) ? release : nil
     }
 
     func install(release: UpdateRelease) {
         let opID = cancelActiveOperation()
-        lastAvailableRelease = release
         let target: InstalledAppBundle
         do {
             target = try requireInstalledApp()
-            guard ForkUpdatePolicy.supports(release.version), ForkUpdatePolicy.validSHA256(release.sha256),
-                  !release.urls.isEmpty, release.urls.allSatisfy({ ForkUpdatePolicy.assetURL($0, version: release.version, names: ForkUpdatePolicy.assetNames(platform: "macos", version: release.version)) }),
+            guard ForkUpdatePolicy.validatesRelease(release),
                   SemVer.isNewer(release.version, than: target.version) else {
                 throw NSError(domain: "TailRemoteUpdater", code: 11, userInfo: [
                     NSLocalizedDescriptionKey: "Update version \(release.version) is not newer than installed version \(target.version)."
@@ -329,6 +328,7 @@ final class AppUpdater {
             NSLog("TailRemote update install rejected: %@", error.localizedDescription)
             return
         }
+        lastAvailableRelease = release
         state = .downloading(version: release.version, progress: 0)
         downloadWithFallback(
             urls: release.urls,
@@ -363,7 +363,7 @@ final class AppUpdater {
                     self.state = .verifying
                     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                         let stagedResult = Result {
-                            try Self.verifyAndStageUpdate(zipURL: zipURL, expectedHex: release.sha256, installedApp: target, expectedVersion: release.version)
+                            try Self.verifyAndStageUpdate(zipURL: zipURL, expectedHex: release.sha256, installedApp: target, approvedRelease: release)
                         }
                         try? FileManager.default.removeItem(at: zipURL)
                         DispatchQueue.main.async {
@@ -391,7 +391,8 @@ final class AppUpdater {
                                     try Self.launchSwapHelper(
                                         newAppURL: staged.extractedApp,
                                         targetAppURL: liveTarget.bundleURL,
-                                        stageDir: staged.stageDir
+                                        stageDir: staged.stageDir,
+                                        approvedRelease: release
                                     )
                                     helperLaunched = true
                                     DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150)) {

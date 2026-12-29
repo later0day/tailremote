@@ -125,7 +125,7 @@ static void test_manifest_parsing(void) {
 }
 
 static void test_command_formatting(void) {
-    char cmd[4096];
+    char cmd[TR_UPDATE_COMMAND_CAPACITY];
     const char *good_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const char *keys[] = {"linux-arch-x86_64", "linux-deb-amd64", "linux-deb-arm64"};
     const char *urls[] = {
@@ -302,7 +302,7 @@ static void test_advancing_manifest_refresh(void) {
     atomic_store(&ctx.release, 240);
     CHECK(tr_update_refresh_if_stale("9.3.0", NULL, &cached, &checked, 363000, 60000));
     CHECK(strcmp(cached.latest, "9.4.0") == 0);
-    char command[1024];
+    char command[TR_UPDATE_COMMAND_CAPACITY];
     if (tr_update_platform_key()) {
         CHECK(tr_update_format_command(cached.latest, cached.pkg_url, cached.sha256, command, sizeof(command)));
         CHECK(strstr(command, "9.4.0") && !strstr(command, "9.3.1"));

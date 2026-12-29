@@ -480,7 +480,7 @@ static void *update_launch_worker(void *arg) {
         } else if (tr_update_launch_terminal(job->info.latest, job->info.pkg_url, job->info.sha256)) {
             snprintf(toast, sizeof(toast), "Opening terminal to update...");
         } else {
-            char cmd[1024];
+            char cmd[TR_UPDATE_COMMAND_CAPACITY];
             if (!tr_update_format_command(job->info.latest, job->info.pkg_url, job->info.sha256, cmd, sizeof(cmd))) {
                 snprintf(toast, sizeof(toast), "No update command available");
             } else if (tr_omarchy_copy_text(cmd)) {
