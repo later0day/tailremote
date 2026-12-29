@@ -63,9 +63,10 @@
 规则：
 - 帧上限 **256 KiB**；超限视为协议错误，Mac 断开重连，Worker 关闭连接。
 - 在途请求（已收到 request 未回 response）最多 **8** 个/host；超限 Worker 回浏览器 429 或排队，Mac 端同样拒绝并回 `error` 帧 `code:"busy"`。
-- Worker 在读取 body 之前预留请求槽位，并将读取纳入同一总截止；客户端取消、撤销、到期或换 host 会取消 reader/请求并释放预留。每 viewer 另有 **8** 个媒体槽位，累计已绑定和正在创建的 offer 一起计数；Worker 转发前与 Mac 创建 RTC 前各自原子检查。超限在创建前回 429，不返回未绑定的成功 SDP。
-- 超时：普通请求 **10s**，`/api/offer` **30s**（Worker 端 HTTP 超时；Mac 端遵守帧内较短的 `timeoutMs`，普通请求上限 10s、offer 上限 30s，超时回 504 response）。未知 `rid` 的迟到 response 由 Worker 丢弃（幂等）。
-- 请求取消/超时只销毁本请求预留或创建的 RTC，不能撤销 viewer 共享 lease 或其余会话；真实 viewer 撤销/到期仍不可续活，继续执行 v2 revoke/ACK 和 epoch/revision/owner 栅栏。
+- Worker 在读取 body 之前预留请求槽位，并将读取和等待 host 纳入同一截止；提交前收到请求中止、撤销、到期或换 host 时取消 reader/请求并释放预留。请求中止依赖运行时传播 `request.signal`，不能把 HTTP socket 断开等同于已收到中止通知。每 viewer 另有 **8** 个媒体槽位，累计已绑定和正在创建的 offer 一起计数；Worker 转发前与 Mac 创建 RTC 前各自原子检查。超限在创建前回 429，不返回未绑定的成功 SDP。
+- 超时：普通请求 **10s**，`/api/offer` **30s**（Worker 读取/等待 host 的截止，不是持久化及 HTTP 输出的端到端时限；Mac 端遵守帧内较短的 `timeoutMs`，普通请求上限 10s、offer 上限 30s，超时回 504 response）。未知 `rid` 的迟到 response 由 Worker 丢弃（幂等）。
+- offer 的逻辑提交点是 host 成功响应通过原 viewer/revision/epoch 校验，且其 UUID 已绑定到该 viewer；此时 host 已创建 RTC，预留转为已绑定槽位。HTTP 200 还需 `storage.put` 返回及再次授权检查。提交后发生的截止/请求中止不承诺回滚已创建的会话；持久化/HTTP 失败或客户端没收到应答，也不能证明会话没有创建。这不是跨 native、DO 与 HTTP 的原子事务或恰好一次交付保证。已提交资源仍受归属、8 槽上限、媒体活性、viewer 租约及 v2 撤销约束；已知 UUID 可单独 DELETE，未知 UUID 可通过正常 logout/到期撤销其 owner。
+- 提交前请求取消/超时只销毁本请求预留或创建的 RTC，不能撤销 viewer 共享 lease 或其余会话；真实 viewer 撤销/到期在提交后也仍 fail closed、不可续活，继续执行 v2 revoke/ACK 和 epoch/revision/owner 栅栏。
 - 未知 `type` 或 `v != 2` → `error` 帧并断开。
 - Worker 下发的 `path` 限定白名单（§5）；白名单外一律不转发（Worker 拒绝在先；Mac 端适配层也独立校验，双保险）。
 
