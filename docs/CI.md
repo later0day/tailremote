@@ -30,6 +30,16 @@ the DirectIPv6 four-slot regressions, remains in place. Changes to the native
 IPv4 media helper trigger this job, but public STUN/media integration stays
 explicitly opt-in; it is not executed by default CI.
 
+The existing Ubuntu web job also runs `tests/session-cleanup-browser.py` with
+the same installed Chromium launcher as the web smoke test. It exercises real
+browser fetches for native and Cloudflare session retirement, including
+pagehide keepalive and late answers, using only a disposable loopback host.
+Changes to that script trigger the web job directly. The existing Arch Linux
+job runs `tests/linux/test_direct_startup_log.py` after its build dependencies
+are available; this compiles and executes the production startup formatter
+with synthetic credentials. `tests/linux/**` and `linux/**` already route to
+that job. Neither regression needs production credentials or public media.
+
 Both Windows workflows resolve the compiler through a temporary CMake probe
 before restoring Mbed TLS. The cache key and bootstrap stamp include the actual
 MSVC compiler version, full `cl.exe` file version and hash, Visual Studio

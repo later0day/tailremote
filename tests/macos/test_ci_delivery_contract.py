@@ -16,6 +16,53 @@ BOOTSTRAP = ROOT / "tailrtc/scripts/build_mbedtls_min.ps1"
 
 
 class CIDeliveryContractTest(unittest.TestCase):
+    def test_retirement_and_direct_log_regressions_run_in_default_jobs_and_route_changes(self):
+        yml = CI.read_text()
+        web = yml[yml.index("  web-checks:"):yml.index("  worker-checks:")]
+        linux = yml[yml.index("  build-linux:"):yml.index("  build-linux-deb:")]
+        for job, name, command in (
+            (web, "Run browser session retirement regression", "python3 tests/session-cleanup-browser.py"),
+            (linux, "Run Direct startup credential log regression", "python3 tests/linux/test_direct_startup_log.py"),
+        ):
+            with self.subTest(step=name):
+                self.assertIn(f"      - name: {name}\n", job)
+                block = _extract_step_block(job, name)
+                self.assertNotIn("if:", block)
+                self.assertNotIn("continue-on-error", block)
+                self.assertEqual(_extract_step_run(job, name).strip(), command)
+        push_paths = yml[yml.index("  push:"):yml.index("  workflow_dispatch:")]
+        self.assertIn("      - 'tests/session-cleanup-browser.py'", push_paths)
+        self.assertIn("      - 'tests/linux/**'", push_paths)
+        run = _extract_step_run(yml, "Compute changed components")
+        for changed, component in (
+            ("tests/session-cleanup-browser.py", "web"),
+            ("web/session.js", "web"),
+            ("web/api.js", "web"),
+            ("tests/e2e/smoke/web_harness.py", "web"),
+            ("tests/linux/test_direct_startup_log.py", "linux"),
+            ("linux/src/main.c", "linux"),
+            ("linux/src/util/tr_startup_log.h", "linux"),
+        ):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _write_exe(root / "git", """
+                    #!/bin/bash
+                    if [[ "$1" == "cat-file" ]]; then exit 0; fi
+                    if [[ "$1" == "-c" && "$3" == "diff" ]]; then
+                      printf '%s\\n' "$CHANGED_PATH"
+                      exit 0
+                    fi
+                    exit 1
+                    """)
+                output = root / "output"
+                proc = subprocess.run(["bash", "-euo", "pipefail", "-c", run],
+                                      env={"PATH": f"{root}:/usr/bin:/bin", "EVENT_NAME": "push",
+                                           "EVENT_BEFORE": "a" * 40, "EVENT_FORCED": "false",
+                                           "CHANGED_PATH": changed, "GITHUB_OUTPUT": str(output)},
+                                      text=True, capture_output=True, check=False)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn(component + "=true", output.read_text().splitlines())
+
     def test_retries_cannot_enter_the_latest_first_attempt_concurrency_group(self):
         yml = CI.read_text()
         concurrency = yml[yml.index("concurrency:"):yml.index("jobs:")]

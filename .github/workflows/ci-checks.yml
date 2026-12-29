@@ -14,6 +14,7 @@ on:
       - 'scripts/minify_web_assets.py'
       - 'tests/*.test.mjs'
       - 'tests/web_smoke.py'
+      - 'tests/session-cleanup-browser.py'
       - 'tests/cloud-browser-smoke.py'
       - 'tests/e2e/smoke/*'
       - 'tests/e2e/datachannel-recovery.test.mjs'
@@ -113,7 +114,7 @@ jobs:
                 linux=true
                 macos=true
                 ;;
-              tests/*.test.mjs|tests/web_smoke.py|tests/e2e/smoke/*|tests/e2e/datachannel-recovery.test.mjs)
+              tests/*.test.mjs|tests/web_smoke.py|tests/session-cleanup-browser.py|tests/e2e/smoke/*|tests/e2e/datachannel-recovery.test.mjs)
                 web=true
                 ;;
               workers/*|tests/cloud-browser-smoke.py)
@@ -166,6 +167,10 @@ jobs:
 
       - name: Run headless Chromium web smoke test
         run: python3 tests/web_smoke.py
+
+      - name: Run browser session retirement regression
+        run: |
+          python3 tests/session-cleanup-browser.py
 
       - name: Run Chromium DataChannel recovery E2E
         env:
@@ -243,6 +248,10 @@ jobs:
           pacman -Syu --noconfirm --needed \
             cmake ninja pkgconf libdrm wayland wayland-protocols libpipewire libei \
             curl openssl bzip2 tar python x264 openh264 dbus
+
+      - name: Run Direct startup credential log regression
+        run: |
+          python3 tests/linux/test_direct_startup_log.py
 
       - name: Build and test Linux host
         run: |
