@@ -9,6 +9,7 @@
 #include "tr_tailscale.h"
 #include "util/tr_diag.h"
 #include "util/tr_hypr.h"
+#include "util/tr_startup_log.h"
 
 #include <arpa/inet.h>
 #include <dlfcn.h>
@@ -573,15 +574,8 @@ static int cmd_up(int argc, char **argv) {
         return 1;
     }
 
-    printf("TailRemote %s running\n", TAILREMOTE_VERSION);
-    printf("  Local HTTP: http://%s:%u\n",
-           cfg.direct_mode ? "0.0.0.0" : "127.0.0.1",
-           (unsigned)tr_host_http_port(host));
-    printf("  Viewer URL: %s\n", tr_host_url(host));
-    if (cfg.direct_mode) {
-        printf("  Auth Token: %s\n", tr_host_direct_token(host));
-    }
-    printf("Press Ctrl+C to stop.\n");
+    tr_print_startup(stdout, TAILREMOTE_VERSION, cfg.direct_mode,
+                     tr_host_http_port(host), tr_host_url(host));
     fflush(stdout);
 
     struct timespec ts = { .tv_sec = 0, .tv_nsec = 200000000L };
