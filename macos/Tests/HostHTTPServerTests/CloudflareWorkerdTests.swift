@@ -5,6 +5,18 @@ import XCTest
 /// Real URLSessionWebSocketTask client ↔ production Worker/DO in workerd.
 /// Only the host request handler is isolated from screen/audio permissions.
 final class CloudflareWorkerdTests: XCTestCase {
+    func testBrowserFixtureLifecycle() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let regression = Process()
+        regression.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        regression.arguments = ["python3", "-m", "unittest", "-v", "tests/macos/test_cloud_browser_lifecycle.py"]
+        regression.currentDirectoryURL = root
+        try regression.run()
+        try await eventually("Browser fixture lifecycle regression timed out", timeout: 40) { !regression.isRunning }
+        XCTAssertEqual(regression.terminationStatus, 0, "Browser fixture lifecycle regression failed")
+    }
+
     func testSwiftClientCookieAPICorrelationTimeoutAndDisconnect() async throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
