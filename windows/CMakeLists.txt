@@ -229,6 +229,20 @@ if(TAILREMOTE_BUILD_TESTS)
   target_compile_options(test_updater_channel PRIVATE /UNDEBUG)
   add_test(NAME test_updater_channel COMMAND test_updater_channel)
 
+  add_executable(test_updater_transaction tests/test_updater_transaction.cpp)
+  target_link_libraries(test_updater_transaction PRIVATE host)
+  target_compile_definitions(test_updater_transaction PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _WIN32_WINNT=0x0A00)
+  file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/host/updater/UpdaterApply.cpp" _tv_update_source_sha)
+  file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_updater_transaction.cpp" _tv_update_test_sha)
+  target_compile_definitions(test_updater_transaction PRIVATE
+    TV_REGRESSION_SOURCE_SHA="${_tv_update_source_sha}"
+    TV_REGRESSION_TEST_SHA="${_tv_update_test_sha}"
+    TV_REGRESSION_COMPILER="${CMAKE_CXX_COMPILER_ID}-${CMAKE_CXX_COMPILER_VERSION}"
+    TV_REGRESSION_SDK="${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}")
+  target_compile_options(test_updater_transaction PRIVATE /utf-8)
+  add_test(NAME test_updater_transaction COMMAND test_updater_transaction)
+  set_tests_properties(test_updater_transaction PROPERTIES TIMEOUT 120)
+
   add_executable(test_capture_fit tests/test_capture_fit.cpp)
   target_include_directories(test_capture_fit PRIVATE host)
   add_test(NAME test_capture_fit COMMAND test_capture_fit)
