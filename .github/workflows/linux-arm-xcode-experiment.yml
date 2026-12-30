@@ -1,0 +1,92 @@
+name: Linux ARM Apple Toolchain Experiment
+
+on:
+  pull_request:
+    branches: [fix/global-findings-20261229]
+    types: [opened, synchronize]
+    paths:
+      - '.github/workflows/linux-arm-xcode-experiment.yml'
+      - 'experiments/linux-arm-xcode/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  darwin-guest:
+    if: >-
+      github.repository == 'later0day/tailremote' &&
+      github.event.repository.private == false &&
+      ((github.event_name == 'workflow_dispatch' &&
+        github.ref == 'refs/heads/experiment/linux-arm-xcode-20261231') ||
+       (github.event_name == 'pull_request' &&
+        github.event.number == 4 && github.ref == 'refs/pull/4/merge' &&
+        github.event.pull_request.head.repo.full_name == 'later0day/tailremote' &&
+        github.event.pull_request.base.repo.full_name == 'later0day/tailremote' &&
+        github.event.pull_request.head.ref == 'experiment/linux-arm-xcode-20261231' &&
+        github.event.pull_request.base.ref == 'fix/global-findings-20261229'))
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    steps:
+      - name: Checkout fixed experiment source without credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Host-only event guard regression (23 synthetic cases)
+        run: |
+          set -euo pipefail
+          umask 077
+          evidence="$GITHUB_WORKSPACE/.experiment-evidence/host-preflight"
+          mkdir -p "$evidence/logs"
+          source experiments/linux-arm-xcode/stage.sh
+          run runner-guards python3 -B experiments/linux-arm-xcode/test_runner_guard.py
+
+      - name: Checkout the reviewed Action source (not its floating main)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: owngoal-dev/xcodebuild-linux-action-arm64
+          ref: 06cedbf79494d5093870bc0a1c5e0f9b0b9dceef
+          path: .experiment-action
+          persist-credentials: false
+
+      - name: Verify sources, pin iDroid and Go, stage verified Darwin tools
+        run: python3 -B experiments/linux-arm-xcode/prepare.py
+
+      - name: Run Apple toolchain, two real XCTest cases, Darwin CTest and unsigned source build
+        id: runtime
+        uses: ./.experiment-action
+        with:
+          work-dir: ${{ runner.temp }}/tailremote-idroid-experiment
+          free-disk-space: 'true'
+          mount-workspace: 'true'
+          enable-network: 'false'
+          prepare-swiftpm: 'false'
+          github-token: ''
+          toolchain-mode: release
+          toolchain-repo: owngoal-dev/xcodebuild-linux-action-arm64
+          toolchain-tag: toolchain-xcode-27.3
+          toolchain-asset: xcode-27.3-trimmed.tar.zst
+          toolchain-extras-asset: xcode-27.3-metal.tar.zst
+          toolchain-sha256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
+          toolchain-extras-sha256: d3fcf4389ee0edd6821f0884a521d584800cf27ec87fbd7c8c39c7f52e9a3576
+          timeout: '2400'
+          command: exec /bin/bash /work/workspace/experiments/linux-arm-xcode/guest.sh
+
+      - name: Preserve stage exits and retire only the owned workspace mount
+        if: always()
+        env:
+          RUNTIME_OUTCOME: ${{ steps.runtime.outcome }}
+        run: python3 -B experiments/linux-arm-xcode/finish.py "$RUNTIME_OUTCOME"
+
+      - name: Upload allowlisted diagnostics only (no SDK, firmware, rootfs or binaries)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-arm-apple-experiment-${{ github.run_id }}-${{ github.run_attempt }}
+          path: .experiment-evidence/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7

@@ -1,0 +1,78 @@
+--- a/scripts/setup-idroid-macos.sh
++++ b/scripts/setup-idroid-macos.sh
+@@ -17,2 +17,4 @@
+-if [ ! -d "$IDROID_DIR/.git" ]; then
+-  git clone --depth 1 https://github.com/tiann/iDroid.git "$IDROID_DIR"
++IDROID_COMMIT=8bfab69a86dd52550ceeeb5c19b303248cd2f35b
++if [ -e "$IDROID_DIR" ]; then
++  echo "error: refusing a pre-existing iDroid work directory" >&2
++  exit 2
+@@ -19,0 +22,8 @@
++git init -q "$IDROID_DIR"
++git -C "$IDROID_DIR" -c credential.helper= fetch --depth 1 --no-tags https://github.com/tiann/iDroid.git "$IDROID_COMMIT"
++git -C "$IDROID_DIR" checkout --detach "$IDROID_COMMIT"
++[[ "$(git -C "$IDROID_DIR" rev-parse HEAD)" == "$IDROID_COMMIT" ]]
++{
++  git -C "$IDROID_DIR" show -s --format='%H %T' HEAD
++  sha256sum "$IDROID_DIR/tools/fwprep/go.mod" "$IDROID_DIR/tools/fwprep/go.sum"
++} > "$WORK/idroid-source.txt"
+@@ -24,0 +35 @@
++sha256sum "$BUILD_DIR/ikernel" > "$WORK/ikernel-sha256.txt"
+@@ -28,17 +39,4 @@
+-# Ensure Go >= 1.26 for fwprep
+-GO_BIN="$(command -v go || true)"
+-NEED_GO=1
+-if [ -n "$GO_BIN" ]; then
+-  GO_MINOR="$("$GO_BIN" version | sed -E 's/.*go1\.([0-9]+).*/\1/' || echo 0)"
+-  if [ "${GO_MINOR:-0}" -ge 26 ] 2>/dev/null; then
+-    NEED_GO=0
+-  fi
+-fi
+-if [ "$NEED_GO" = "1" ]; then
+-  if [ ! -x "$WORK/go/bin/go" ]; then
+-    GO_VER="$(curl -sSL 'https://go.dev/VERSION?m=text' | head -n1)"
+-    echo "[setup-idroid] downloading ${GO_VER} linux-arm64..."
+-    curl -sSL "https://go.dev/dl/${GO_VER}.linux-arm64.tar.gz" | tar -xz -C "$WORK"
+-  fi
+-  export PATH="$WORK/go/bin:$PATH"
+-fi
++# The experiment installs a SHA-256-verified Go archive before this action.
++# Never fetch latest or let the Go command auto-download another toolchain.
++export GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOSUMDB=sum.golang.org
++[[ "$(go env GOVERSION)" == "go1.26.0" ]]
+@@ -50,0 +49 @@
++sha256sum "$FW_DIR"/* > "$WORK/firmware-downloaded-sha256.txt"
+--- a/scripts/fetch-toolchain.sh
++++ b/scripts/fetch-toolchain.sh
+@@ -34 +34,6 @@
+-# Keep the zero-disk streaming path unless the caller pins this archive.
++# This experiment permits only fixed public release archives, always verified before extraction.
++[[ "$TOOLCHAIN_MODE" == release ]] || { echo "release mode required" >&2; exit 2; }
++[[ "$TOOLCHAIN_REPO" == owngoal-dev/xcodebuild-linux-action-arm64 && "$TOOLCHAIN_TAG" == toolchain-xcode-27.3 ]]
++[[ "$TOOLCHAIN_ASSET" == xcode-27.3-trimmed.tar.zst && "$TOOLCHAIN_EXTRAS_ASSET" == xcode-27.3-metal.tar.zst ]]
++[[ "$primary_sha" == c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d ]]
++[[ "$extras_sha" == d3fcf4389ee0edd6821f0884a521d584800cf27ec87fbd7c8c39c7f52e9a3576 ]]
+@@ -38,4 +43 @@
+-  if [[ -z "$expected" ]]; then
+-    "$@" | zstd -d -T0 | tar -xf - -C "$ROOT"
+-    return
+-  fi
++  [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo "archive digest required" >&2; exit 2; }
+@@ -68,2 +70,2 @@
+-  stage_archive "$primary_sha" gh release download "$TOOLCHAIN_TAG" \
+-    --repo "$TOOLCHAIN_REPO" --pattern "$TOOLCHAIN_ASSET" --output -
++  stage_archive "$primary_sha" curl -fSL --connect-timeout 30 --max-time 1800 \
++    "https://github.com/$TOOLCHAIN_REPO/releases/download/$TOOLCHAIN_TAG/$TOOLCHAIN_ASSET"
+@@ -72,2 +74,2 @@
+-    stage_archive "$extras_sha" gh release download "$TOOLCHAIN_TAG" \
+-      --repo "$TOOLCHAIN_REPO" --pattern "$TOOLCHAIN_EXTRAS_ASSET" --output -
++    stage_archive "$extras_sha" curl -fSL --connect-timeout 30 --max-time 900 \
++      "https://github.com/$TOOLCHAIN_REPO/releases/download/$TOOLCHAIN_TAG/$TOOLCHAIN_EXTRAS_ASSET"
+@@ -120 +122 @@
+-/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -license accept || true
++/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -license accept
+--- a/scripts/run-xcodebuild-linux.sh
++++ b/scripts/run-xcodebuild-linux.sh
+@@ -32 +32 @@
+-LAUNCHD_LOG="${LOG_FILE:-/tmp/ikernel-launchd.log}"
++LAUNCHD_LOG="${LOG_FILE:-$ROOT/work/ikernel-launchd.log}"
