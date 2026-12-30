@@ -1,8 +1,9 @@
 name: Linux ARM Apple Toolchain Experiment
 
 on:
-  push:
-    branches: [experiment/linux-arm-xcode-20261231]
+  pull_request:
+    branches: [fix/global-findings-20261229]
+    types: [opened, synchronize]
     paths:
       - '.github/workflows/linux-arm-xcode-experiment.yml'
       - 'experiments/linux-arm-xcode/**'
@@ -16,13 +17,21 @@ jobs:
     if: >-
       github.repository == 'later0day/tailremote' &&
       github.event.repository.private == false &&
-      github.ref == 'refs/heads/experiment/linux-arm-xcode-20261231'
+      ((github.event_name == 'workflow_dispatch' &&
+        github.ref == 'refs/heads/experiment/linux-arm-xcode-20261231') ||
+       (github.event_name == 'pull_request' &&
+        github.event.number == 4 && github.ref == 'refs/pull/4/merge' &&
+        github.event.pull_request.head.repo.full_name == 'later0day/tailremote' &&
+        github.event.pull_request.base.repo.full_name == 'later0day/tailremote' &&
+        github.event.pull_request.head.ref == 'experiment/linux-arm-xcode-20261231' &&
+        github.event.pull_request.base.ref == 'fix/global-findings-20261229'))
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 75
     steps:
       - name: Checkout fixed experiment source without credentials
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 

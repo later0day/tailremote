@@ -35,7 +35,7 @@ Secrets are supplied. The existing Mac/Windows CI and PR3 are not changed.
   Linux MbedTLS into a Mac product.
 
 The experiment workflow permits only a public, disposable `ubuntu-24.04-arm`
-runner on `experiment/linux-arm-xcode-20261231`, with `contents: read`, no
+runner testing the head of `experiment/linux-arm-xcode-20261231`, with `contents: read`, no
 persisted checkout credentials, no caches, no matrix, no retry workflow and a
 75-minute total cap. The upstream free-space step can remove preinstalled
 toolchains **only on that disposable hosted runner**, never on a developer Mac.
@@ -76,13 +76,27 @@ disposable compatibility guest, not user-system security or product checks.
 
 ## Trigger and review
 
-A push of this exact experiment branch touching these new files triggers only
-the new workflow. `workflow_dispatch` has the same branch/public-repository
-guard. Existing CI Checks and unsigned-Windows push workflows allow only main;
-their PR triggers target main. If a draft experiment PR is needed, its base is
-`fix/global-findings-20261229`, keeping the review to these experimental files
-and avoiding those existing main-targeted PR triggers. Do not merge or publish
-this branch as a product fix.
+Automatic execution accepts only ordinary `pull_request` opened/synchronize
+events targeting `fix/global-findings-20261229`, limited to the experiment
+paths. The job and preparation both require this public repository's **PR4**,
+`refs/pull/4/merge`, and the exact same-repository head/base branch names.
+Checkout explicitly selects the event's PR head SHA, and preparation verifies
+the actual checkout against that SHA. The original event GITHUB_SHA/ref are
+never overwritten: the allowlisted identity receipt distinguishes event merge
+identity from the actual tested head and tree. It does not upload the event JSON.
+
+There is no automatic push/create subscription, so one normal PR synchronize
+update does not create a second push run. `workflow_dispatch` remains for when
+its platform prerequisites are met; it requires the original exact experiment
+branch ref and checkout matching the event SHA. It is not invoked by this change.
+The first publication's push-filtered empty run/check receipts remain history;
+they do not prove a missing push event, capacity failure or permission problem.
+This correction adds real PR event coverage, not a retrospective cause claim.
+
+Existing CI Checks and unsigned-Windows push workflows allow only main; their
+PR triggers target main. PR4's base stays the fix branch, keeping the review to
+experimental files and avoiding those main-targeted CI triggers. Do not merge
+or publish this branch as a product fix.
 
 No script here is an installation instruction for a user's Mac. Local review
 is limited to source/patch/hash checks, actionlint, bash syntax and synthetic

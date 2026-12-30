@@ -37,13 +37,60 @@ def runner_guard():
         raise RuntimeError("A disposable GitHub-hosted runner is required")
     if os.environ.get("GITHUB_REPOSITORY") != "later0day/tailremote":
         raise RuntimeError("Unexpected repository")
-    if os.environ.get("GITHUB_REF") != "refs/heads/experiment/linux-arm-xcode-20261231":
-        raise RuntimeError("Only the fixed experiment branch may execute this preparation")
     if Path(os.environ["GITHUB_WORKSPACE"]).resolve() != REPO:
         raise RuntimeError("Unexpected workspace")
     release = platform.freedesktop_os_release()
     if release.get("ID") != "ubuntu" or release.get("VERSION_ID") != "24.04":
         raise RuntimeError("Ubuntu 24.04 is required")
+
+    event_path = os.environ.get("GITHUB_EVENT_PATH")
+    if not event_path:
+        raise RuntimeError("The original GitHub event file is required")
+    event = json.loads(Path(event_path).read_text())
+
+    def own_public_repo(value):
+        return (isinstance(value, dict) and
+                value.get("full_name") == "later0day/tailremote" and
+                value.get("private") is False)
+
+    if not isinstance(event, dict) or not own_public_repo(event.get("repository")):
+        raise RuntimeError("The event must belong to this public repository")
+    checkout_sha = command("git", "rev-parse", "HEAD")
+    github_sha = os.environ.get("GITHUB_SHA", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", checkout_sha) or not re.fullmatch(r"[0-9a-f]{40}", github_sha):
+        raise RuntimeError("Missing actual checkout/event commit identity")
+    name = os.environ.get("GITHUB_EVENT_NAME")
+    ref = os.environ.get("GITHUB_REF")
+    identity = {"eventName": name, "eventRef": ref, "eventGithubSHA": github_sha,
+                "checkoutSHA": checkout_sha,
+                "checkoutTree": command("git", "rev-parse", "HEAD^{tree}")}
+    if name == "pull_request":
+        pr = event.get("pull_request", {})
+        if not isinstance(pr, dict):
+            raise RuntimeError("Missing PR event object")
+        head, base = pr.get("head", {}), pr.get("base", {})
+        if not isinstance(head, dict) or not isinstance(base, dict):
+            raise RuntimeError("Missing PR head/base objects")
+        if (event.get("number") != 4 or pr.get("number") != 4 or
+                event.get("action") not in ("opened", "synchronize") or
+                ref != "refs/pull/4/merge" or
+                not own_public_repo(head.get("repo")) or
+                not own_public_repo(base.get("repo")) or
+                head.get("ref") != "experiment/linux-arm-xcode-20261231" or
+                base.get("ref") != "fix/global-findings-20261229" or
+                head.get("sha") != checkout_sha):
+            raise RuntimeError("Only PR4's exact same-repository head/base and checked-out head are allowed")
+        identity.update({"prNumber": 4, "eventHeadSHA": head["sha"],
+                         "eventBaseSHA": base.get("sha"),
+                         "eventPayloadMergeSHA": pr.get("merge_commit_sha")})
+    elif name == "workflow_dispatch":
+        if ref != "refs/heads/experiment/linux-arm-xcode-20261231" or checkout_sha != github_sha:
+            raise RuntimeError("Manual execution requires the exact experiment branch and event SHA")
+        identity.update({"prNumber": None, "eventHeadSHA": checkout_sha,
+                         "eventBaseSHA": None, "eventPayloadMergeSHA": None})
+    else:
+        raise RuntimeError("Only the limited PR or manual event is accepted")
+    return identity
 
 
 def entries(ref):
@@ -134,12 +181,13 @@ def extract_verified(pin, archive, destination):
 
 
 def prepare():
-    runner_guard()
+    event_identity = runner_guard()
     source_receipt("before")
     identity = {name: os.environ.get(name) for name in
                 ("ImageOS", "ImageVersion", "RUNNER_OS", "RUNNER_ARCH", "RUNNER_ENVIRONMENT",
-                 "GITHUB_SHA", "GITHUB_REF", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
-    identity.update({"uname": list(os.uname()), "release": platform.freedesktop_os_release()})
+                 "GITHUB_SHA", "GITHUB_REF", "GITHUB_EVENT_NAME", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT")}
+    identity.update({"uname": list(os.uname()), "release": platform.freedesktop_os_release(),
+                     "sourceEvent": event_identity})
     (EVIDENCE / "host-identity.json").write_text(json.dumps(identity, indent=2) + "\n")
     if not PINS["darwin_tools"]:
         raise RuntimeError("BLOCKED: reviewed Darwin CMake/CTest/generator pins are missing")
