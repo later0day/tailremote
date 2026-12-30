@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "baseline": {
+    "commit": "f4578cef676dfeb7849fe4462a4cdc030758457c",
+    "tree": "8332053d97ca13aba0d511350f68c71be03222ad",
+    "entries": 726
+  },
+  "action": {
+    "repository": "owngoal-dev/xcodebuild-linux-action-arm64",
+    "commit": "06cedbf79494d5093870bc0a1c5e0f9b0b9dceef",
+    "tree": "e047ffecbcc3dfcb6503412c4c694c3b2b817e5b",
+    "license": "MIT",
+    "patch_sha256": "fd7e6f89de4e6b0e1f15ca232f3c1e0917a71b32e75d502c53bc9bf0c3bfb68c"
+  },
+  "idroid": {
+    "repository": "tiann/iDroid",
+    "commit": "8bfab69a86dd52550ceeeb5c19b303248cd2f35b",
+    "tree": "0b50dbc846ebccf1b32e5e9842c4bec0cf29a553",
+    "license": "GPL-3.0-or-later",
+    "go_mod_sha256": "5df7c44f8cab4592fff69a06ebe3dd9fcd2e222c7c793b32383bcce19f0b73ae",
+    "go_sum_sha256": "1d853ec93614a9ab5ebd903eec21f689da35c96812ed785919ea3725e8fc4b28"
+  },
+  "go": {
+    "version": "go1.26.0",
+    "url": "https://go.dev/dl/go1.26.0.linux-arm64.tar.gz",
+    "sha256": "bd03b743eb6eb4193ea3c3fd3956546bf0e3ca5b7076c8226334afe6b75704cd",
+    "size": 63655921,
+    "source": "https://go.dev/dl/?mode=json&include=all"
+  },
+  "xcode": {
+    "version": "27.3",
+    "sdk_version": "27.3",
+    "archives": [
+      {
+        "url": "https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/releases/download/toolchain-xcode-27.3/xcode-27.3-trimmed.tar.zst",
+        "sha256": "c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d",
+        "size": 1750931576
+      },
+      {
+        "url": "https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/releases/download/toolchain-xcode-27.3/xcode-27.3-metal.tar.zst",
+        "sha256": "d3fcf4389ee0edd6821f0884a521d584800cf27ec87fbd7c8c39c7f52e9a3576",
+        "size": 333010964
+      }
+    ],
+    "metadata_source": "https://github.com/owngoal-dev/xcodebuild-linux-action-arm64/releases/tag/toolchain-xcode-27.3",
+    "independently_rehashed_before_publication": false
+  },
+  "mbedtls": {
+    "url": "https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2",
+    "sha256": "bc54b818e87f49c0b3281dd85d24adaede0e63b4e822e3fbd49c005a38b9595b",
+    "filename": "mbedtls-3.6.8.tar.bz2"
+  },
+  "upstream_files": {
+    "LICENSE": "cb68cb38b0ae1dd31af99ee0e239335ec22026ca8837e29d3edb12627c1bfbc6",
+    "action.yml": "61a7e15e58ea6bcc315df3d3038606088899d79fdb11ebb2610b77dca0ede235",
+    "patches/fwprep-headless-macos.py": "54def92dd5a118e297e47939db823034ab1185e6f4d744954a46f9f00299eb41",
+    "scripts/configure-headless-launchd.sh": "10ce841dc3379f57b8b972ca438738cbf44fb55607576905add938ba921eddbe",
+    "scripts/fetch-macos-firmware.py": "7bc56c2b244dc41f499f608341729a8c75a854b67e7d4c0928a95feccaf665af",
+    "scripts/fetch-toolchain.sh": "ef1ef1bd9896ea45048e54dfabf2af91d76ab78d7714694aa1610235a736fea4",
+    "scripts/prepare-swiftpm-offline.py": "045d2c4c53aeb8ff8fcab04fa3b136bad0d53f646a65e544a97336c524e570ec",
+    "scripts/run-xcodebuild-linux.sh": "5a42139c2c9698262e3c404c4022c2c0a6bf9a2dba5fd58a90a8690da999b425",
+    "scripts/setup-guest-network.sh": "23570cd52e3ced555730566ab408d1955c94edda13993d41cbcc8e587575769c",
+    "scripts/setup-idroid-macos.sh": "eda697f8d911229531c853de20b43a664471dfb22661791b6f209a40a2871829",
+    "scripts/unmount-workspace.sh": "a6e97c2e616aa43a23a19deaaa1e60f38d60776fce26059a6093bad03f93f3c9"
+  },
+  "darwin_tools": {
+    "cmake": {
+      "publisher": "Kitware/CMake",
+      "version": "3.31.12",
+      "filename": "cmake-3.31.12-macos-universal.tar.gz",
+      "url": "https://github.com/Kitware/CMake/releases/download/v3.31.12/cmake-3.31.12-macos-universal.tar.gz",
+      "sha256": "799af7fd545db9bf1b9cfe72f8095880e727a2d4e0df0e3dffc3bc7b95c2d3b0",
+      "source_commit": "6acf7153156bb45038be62e79a32ed5a6ea2d00e",
+      "release_url": "https://github.com/Kitware/CMake/releases/tag/v3.31.12",
+      "checksum_source": {
+        "kind": "Official publisher GitHub Release API asset.digest, not locally recomputed",
+        "url": "https://api.github.com/repos/Kitware/CMake/releases/tags/v3.31.12",
+        "field": "assets[name=cmake-3.31.12-macos-universal.tar.gz].digest",
+        "optional_text_url": "https://github.com/Kitware/CMake/releases/download/v3.31.12/cmake-3.31.12-SHA-256.txt",
+        "text_retrieval_status": "Not retrieved by current tool channels; no claim the official file is missing"
+      },
+      "size": 79954716
+    },
+    "ninja": {
+      "publisher": "ninja-build/ninja",
+      "version": "1.13.2",
+      "filename": "ninja-mac.zip",
+      "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-mac.zip",
+      "sha256": "c99048673aa765960a99cf10c6ddb9f1fad506099ff0a0e137ad8960a88f321b",
+      "source_commit": "3441b633c2fe2c494e958780ba0f4227b1327634",
+      "release_url": "https://github.com/ninja-build/ninja/releases/tag/v1.13.2",
+      "checksum_source": {
+        "kind": "Official publisher GitHub Release API asset.digest, not locally recomputed",
+        "url": "https://api.github.com/repos/ninja-build/ninja/releases/tags/v1.13.2",
+        "field": "assets[name=ninja-mac.zip].digest"
+      },
+      "size": 314051
+    }
+  },
+  "darwin_tools_note": "Official release metadata digests; archives are verified and inspected only on the disposable Linux runner. No Darwin binary run on Linux host or developer Mac."
+}
