@@ -43,6 +43,16 @@ Preparation explicitly rejects local Mac and self-hosted execution.
 
 ## Stages and evidence
 
+Immediately after the first source checkout, before prepare, SDK downloads or
+third-party setup, the workflow runs the versioned host-only
+`test_runner_guard.py`. It explicitly loads the actual 23-case test class and
+requires 23 executed, no failures/errors/skips. The unchanged case assertions
+use synthetic temporary events and scoped platform/command/process-env mocks;
+the parent job's GitHub context is not changed. This phase runs no SDK, firmware
+or guest tool and records its own log and original exit/tee exit under
+`.experiment-evidence/host-preflight/`. These 23 host cases are separate from
+the two Darwin XCTest cases, ten native CTests and full320/14/8 below.
+
 1. Record actual runner image/version, Linux uname/arch and committed plus
    working-file input hashes. Validate all original 726 production entries.
 2. Start the fixed iDroid/headless Apple userland, record actual guest uname,

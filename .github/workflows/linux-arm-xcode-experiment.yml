@@ -35,6 +35,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Host-only event guard regression (23 synthetic cases)
+        run: |
+          set -euo pipefail
+          umask 077
+          evidence="$GITHUB_WORKSPACE/.experiment-evidence/host-preflight"
+          mkdir -p "$evidence/logs"
+          source experiments/linux-arm-xcode/stage.sh
+          run runner-guards python3 -B experiments/linux-arm-xcode/test_runner_guard.py
+
       - name: Checkout the reviewed Action source (not its floating main)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
